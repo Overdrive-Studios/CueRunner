@@ -18,7 +18,7 @@ from dataclasses import asdict
 from datetime import datetime
 from pathlib import Path
 
-from PySide6.QtCore import QDate, QEvent, QSettings, QThread, Qt, QTime, QTimer, Signal
+from PySide6.QtCore import QDate, QEvent, QSettings, QSize, QThread, Qt, QTime, QTimer, Signal
 from PySide6.QtGui import QAction, QBrush, QColor, QFont, QFontDatabase, QFontMetrics, QGuiApplication, QKeySequence, QShortcut
 from PySide6.QtWidgets import (
     QFrame,
@@ -103,7 +103,7 @@ from cuerunner.remote import RemoteServer, RemoteState, lan_ip
 from cuerunner.soundboard import Soundboard
 from cuerunner.theme import apply_dark_theme
 from cuerunner.timecode import format_clock, format_duration, format_hms
-from cuerunner import patch_editor, theme, video_probe
+from cuerunner import cue_icons, patch_editor, theme, video_probe
 from cuerunner.timeline_view import TimelineView
 from cuerunner.version import __version__
 
@@ -298,6 +298,33 @@ COLOURS = [
     ("Blue", "#2471a3"),
     ("Purple", "#7d3c98"),
 ]
+# Every kind of cue, in the order they go across the bar: sound, then picture, then
+# light, then the control and timing ones, then the two that hold a show together.
+# (kind, what it is called, what makes one)
+CUE_BAR = [
+    ("audio", "Audio", "add_audio_cue"),
+    ("mic", "Mic", None),
+    ("spotify", "Spotify", "add_spotify_cue"),
+    ("video", "Video", "add_video_cue"),
+    ("camera", "Camera", "add_camera_cue"),
+    ("text", "Text", None),
+    ("light", "Light", None),
+    ("fade", "Fade", None),
+    ("devamp", "Devamp", None),
+    ("midi", "MIDI", None),
+    ("midifile", "MIDI File", None),
+    ("osc", "OSC", None),
+    ("network", "Network", None),
+    ("console", "Console", "add_console_cue"),
+    ("program", "Program", None),
+    ("timecode", "Timecode", None),
+    ("wait", "Wait", None),
+    ("target", "Target", None),
+    ("control", "Control", None),
+    ("group", "Group", None),
+    ("memo", "Memo", None),
+]
+
 SPECIAL_KINDS = {
     "mic": "Mic",
     "network": "Network",
@@ -320,6 +347,9 @@ THEN_LABELS = {"none": "", "follow": "Follow", "continue": "Continue"}
 
 PLAYING_COLOUR = QColor(30, 84, 48)
 PLAYHEAD_MARK = "▶"
+CUE_BAR_HEIGHT = 62  # the row of cue types across the top
+CUE_BUTTON_WIDTH = 60
+CUE_ICON = 24
 
 # The cue list is typed into directly, as QLab's is: double click a cell and change it.
 # Each entry says how to read what was typed back onto the cue. A column not listed here
@@ -1822,6 +1852,45 @@ class MainWindow(QMainWindow):
         help_menu.addAction("Check for Updates...", self.check_for_updates)
         help_menu.addAction(f"About CueRunner {__version__}", self.about)
 
+    def _build_cue_bar(self) -> QWidget:
+        """Every kind of cue in one row, each with a picture, the way QLab lays them out.
+
+        They used to be five buttons and a menu holding the other sixteen, which meant
+        knowing what was in the menu before you could use it.
+        """
+        bar = QScrollArea()
+        bar.setObjectName("cueBar")
+        bar.setWidgetResizable(True)
+        bar.setFrameShape(QFrame.Shape.NoFrame)
+        bar.setVerticalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAlwaysOff)
+        bar.setFixedHeight(CUE_BAR_HEIGHT)
+        body = QWidget()
+        row = QHBoxLayout(body)
+        row.setContentsMargins(4, 2, 8, 2)
+        row.setSpacing(2)
+        self.cue_buttons = {}
+        for index, (kind, label, maker) in enumerate(CUE_BAR):
+            if index and cue_icons.COLOURS.get(kind) != cue_icons.COLOURS.get(
+                    CUE_BAR[index - 1][0]):
+                row.addWidget(self._divider())  # a hairline between the families
+            button = QToolButton()
+            button.setObjectName("cueButton")
+            button.setText(label)
+            button.setIcon(cue_icons.icon_for(kind, CUE_ICON))
+            button.setIconSize(QSize(CUE_ICON, CUE_ICON))
+            button.setToolButtonStyle(Qt.ToolButtonStyle.ToolButtonTextUnderIcon)
+            button.setCursor(Qt.CursorShape.PointingHandCursor)
+            button.setToolTip(f"Add a {label} cue")
+            button.setFixedWidth(CUE_BUTTON_WIDTH)
+            slot = getattr(self, maker) if maker else None
+            button.clicked.connect(
+                slot if slot else (lambda _=False, k=kind: self.add_special_cue(k)))
+            self.cue_buttons[kind] = button
+            row.addWidget(button)
+        row.addStretch(1)
+        bar.setWidget(body)
+        return bar
+
     def _section_label(self, text: str) -> QLabel:
         label = QLabel(text)
         label.setObjectName("sectionLabel")
@@ -1920,31 +1989,6 @@ class MainWindow(QMainWindow):
         # apart: on a dark row of identical buttons nothing tells you which is which.
         tools = QHBoxLayout()
         tools.setSpacing(4)
-        tools.addWidget(self._section_label("ADD"))
-        tools.addSpacing(4)
-        for text, tip, slot in [
-            ("Audio", "Add an audio cue", self.add_audio_cue),
-            ("Video", "Add a video cue", self.add_video_cue),
-            ("Camera", "Add a camera cue", self.add_camera_cue),
-            ("Spotify", "Add a Spotify cue", self.add_spotify_cue),
-            ("Console", "Add an Allen & Heath console cue", self.add_console_cue),
-        ]:
-            tools.addWidget(self._tool_button(text, tip, slot))
-        more = QToolButton()
-        more.setObjectName("toolButton")
-        more.setText("More Cues")
-        more.setToolTip("Text, fade, control, wait, group and memo cues")
-        more.setToolButtonStyle(Qt.ToolButtonStyle.ToolButtonTextOnly)
-        more.setCursor(Qt.CursorShape.PointingHandCursor)
-        more_menu = QMenu(more)
-        for kind, label in SPECIAL_KINDS.items():
-            more_menu.addAction(f"{label} Cue", lambda _=False, k=kind: self.add_special_cue(k))
-        more.setMenu(more_menu)
-        more.setPopupMode(QToolButton.ToolButtonPopupMode.InstantPopup)
-        tools.addWidget(more)
-        tools.addSpacing(14)
-        tools.addWidget(self._divider())
-        tools.addSpacing(14)
         tools.addWidget(self._section_label("TRANSPORT"))
         tools.addSpacing(4)
         self.stop_button = self._tool_button("Stop", "Fade out playing cues over their fade out time", self.stop)
@@ -1963,6 +2007,7 @@ class MainWindow(QMainWindow):
         self.pads_button.toggled.connect(self._toggle_pads)
         tools.addWidget(self.pads_button)
         layout.addLayout(tools)
+        layout.addWidget(self._build_cue_bar())
 
         self.table = CueTable(0, len(COLUMNS), self)
         self.table.setHorizontalHeaderLabels(COLUMNS)

@@ -14,8 +14,8 @@ from __future__ import annotations
 
 import copy
 
-from PySide6.QtCore import QRect, QSize, Qt, Signal
-from PySide6.QtGui import QAction, QColor, QKeySequence, QShortcut
+from PySide6.QtCore import QRect, QSize, Qt, QTimer, Signal
+from PySide6.QtGui import QAction, QColor, QFontMetrics, QKeySequence, QShortcut
 from PySide6.QtWidgets import (
     QComboBox, QDialog, QDoubleSpinBox, QFrame, QGridLayout, QHBoxLayout, QHeaderView,
     QLabel, QLineEdit, QMenu, QPushButton, QScrollArea, QSpinBox, QTabWidget,
@@ -38,8 +38,8 @@ QToolButton#patchMute, QToolButton#patchSolo {
 QToolButton#patchMute:hover, QToolButton#patchSolo:hover { background: #4a4a52; }
 QToolButton#patchMute:checked { background: #b03a3a; border-color: #c24a4a; color: #ffffff; }
 QToolButton#patchSolo:checked { background: #c8a02a; border-color: #d8b03a; color: #1a1a1a; }
-QLabel#gridCorner {
-    background: #26262b; color: #8a8a94; font-size: 10px; border: none;
+QTableWidget#patchList::item:selected {
+    background: #1e3358; color: #ffffff;
 }
 QPushButton#effectChip {
     background: #35506b; border: 1px solid #456a8d; border-radius: 10px;
@@ -50,9 +50,12 @@ QPushButton#effectChip:hover { background: #4a3030; border-color: #7a4040; }
 MIN_DB = -60.0  # below this a crosspoint is off, as in the Levels tab
 UNDO_DEPTH = 50
 GROUPS = [("1 channel", 1), ("2 channels", 2)]
-CELL = 22  # one crossing in the routing grid, square
-HEADER_DEPTH = 96  # room for the device output names written up the page
-ROW_HEADER = 120  # the cue output names down the side
+CELL = 30  # one crossing in the routing grid, square
+HEADER_DEPTH = 92  # room for the device output names written up the page
+ROW_HEADER = 130  # the cue output names down the side
+EDIT_WIDTH = 96  # the Edit button's column in the patch list
+MAX_GRID_WIDTH = 940  # past this the grid scrolls rather than growing
+MAX_GRID_HEIGHT = 420
 
 
 def db_text(gain: float) -> str:
@@ -236,14 +239,30 @@ class _RotatedHeader(QHeaderView):
     def __init__(self, parent=None) -> None:
         super().__init__(Qt.Orientation.Horizontal, parent)
         self.setSectionResizeMode(QHeaderView.ResizeMode.Fixed)
+        # The minimum comes first: a header with text sets its own floor from the style,
+        # and asking for narrower columns than that was quietly ignored. The grid was then
+        # measured at the size it asked for while being drawn wider, so the last few device
+        # outputs fell off the right-hand edge.
+        self.setMinimumSectionSize(CELL)
         self.setDefaultSectionSize(CELL)
         self.setHighlightSections(False)
         self.setSectionsClickable(False)
         self.hovered = -1
 
     def sizeHint(self):  # noqa: N802 - Qt naming
+        """As deep as the longest output name needs, and no deeper.
+
+        A fixed depth left a big empty block in the corner where the two headers meet.
+        """
         size = super().sizeHint()
-        size.setHeight(HEADER_DEPTH)
+        model = self.model()
+        longest = 0
+        if model is not None:
+            metrics = QFontMetrics(self.font())
+            for index in range(model.columnCount()):
+                text = str(model.headerData(index, Qt.Orientation.Horizontal) or "")
+                longest = max(longest, metrics.horizontalAdvance(text))
+        size.setHeight(max(44, min(longest + 16, HEADER_DEPTH)))
         return size
 
     def paintSection(self, painter, rect, index) -> None:  # noqa: N802 - Qt naming
@@ -332,6 +351,8 @@ class _RoutingGrid(QTableWidget):
     def __init__(self, parent=None) -> None:
         super().__init__(parent)
         self._gains: list[list[float]] = []
+        self.row_header_width = ROW_HEADER
+        self.header_depth = HEADER_DEPTH
         self.hover_row = -1
         self.hover_column = -1
         self.setHorizontalHeader(_RotatedHeader(self))
@@ -342,23 +363,35 @@ class _RoutingGrid(QTableWidget):
         self.setFocusPolicy(Qt.FocusPolicy.StrongFocus)
         self.verticalHeader().setDefaultSectionSize(CELL)
         self.verticalHeader().setSectionResizeMode(QHeaderView.ResizeMode.Fixed)
-        self.verticalHeader().setFixedWidth(ROW_HEADER)
+        self.verticalHeader().setMinimumWidth(40)
+        self.verticalHeader().setMaximumWidth(ROW_HEADER)
         self.verticalHeader().setHighlightSections(False)
         self.setMouseTracking(True)
         self.viewport().setMouseTracking(True)
         self.cellClicked.connect(self._toggle)
-        # The empty block where the two headers meet says which way round the grid runs.
-        self.corner = QLabel("Cue outputs \u2193\nDevice outputs \u2192", self)
-        self.corner.setObjectName("gridCorner")
-        self.corner.setAlignment(Qt.AlignmentFlag.AlignCenter)
-        self.corner.setWordWrap(True)
 
-    def resizeEvent(self, event) -> None:  # noqa: N802 - Qt naming
-        super().resizeEvent(event)
-        edge = self.frameWidth()
-        self.corner.setGeometry(edge, edge, self.verticalHeader().width(),
-                                self.horizontalHeader().height())
-        self.corner.raise_()
+    def fit(self) -> None:
+        """Make the grid exactly as big as it needs to be, up to what there is room for.
+
+        A stereo patch is a two by two grid. Stretched across a whole panel it looked lost
+        in a sea of empty space, so the grid is sized to its own contents. Measured from
+        the headers rather than from the cell size, because a header is as tall as its
+        longest name and that is not something to guess at.
+        """
+        edge = self.frameWidth() * 2 + 4
+        wide = self.row_header_width + self.columnCount() * CELL + edge
+        tall = self.header_depth + self.rowCount() * CELL + edge
+        fits = wide <= MAX_GRID_WIDTH and tall <= MAX_GRID_HEIGHT
+        off = Qt.ScrollBarPolicy.ScrollBarAlwaysOff
+        needed = Qt.ScrollBarPolicy.ScrollBarAsNeeded
+        # With everything in view there is nothing to scroll, and a scrollbar that appears
+        # anyway steals the width of the last column and cuts it in half.
+        self.setHorizontalScrollBarPolicy(off if fits else needed)
+        self.setVerticalScrollBarPolicy(off if fits else needed)
+        if not fits:
+            wide = min(wide + self.verticalScrollBar().sizeHint().width(), MAX_GRID_WIDTH)
+            tall = min(tall + self.horizontalScrollBar().sizeHint().height(), MAX_GRID_HEIGHT)
+        self.setFixedSize(wide, tall)
 
     def set_gains(self, gains: list[list[float]], rows: list[str], columns: list[str]) -> None:
         self._gains = [list(row) for row in gains]
@@ -366,6 +399,15 @@ class _RoutingGrid(QTableWidget):
         self.setColumnCount(len(columns))
         self.setVerticalHeaderLabels(rows)
         self.setHorizontalHeaderLabels(columns)
+        header = self.verticalHeader()
+        widest = max((QFontMetrics(header.font()).horizontalAdvance(name) for name in rows),
+                     default=0)
+        # Kept rather than read back: a width just set is not reported until Qt lays out,
+        # and fitting the grid to a stale width clipped the last columns off.
+        self.row_header_width = max(40, min(widest + 18, ROW_HEADER))
+        self.header_depth = self.horizontalHeader().sizeHint().height()
+        header.setFixedWidth(self.row_header_width)
+        self.horizontalHeader().setFixedHeight(self.header_depth)
         for row in range(len(rows)):
             for column in range(len(columns)):
                 if self.item(row, column) is None:
@@ -443,13 +485,16 @@ class _RoutingTab(QWidget):
         self.crosspoint.setSuffix(" dB")
         self.crosspoint.setFixedWidth(100)
         self.crosspoint.setEnabled(False)
-        self.crosspoint.setToolTip("The level of the crossing under the pointer.")
+        self.crosspoint.setSpecialValueText("\u2014")
+        self.crosspoint.setToolTip("The level of the crossing you last clicked.")
         self.crosspoint.valueChanged.connect(self._crosspoint_changed)
         top.addWidget(self.crosspoint)
         top.addStretch(1)
-        self.hint = QLabel("Click a crossing to connect it. Right-click to set its level.")
+        self.hint = QLabel("Cue outputs down the side, device outputs across the top. "
+                           "Click a crossing to connect it, right-click to set its level.")
         self.hint.setObjectName("hint")
-        top.addWidget(self.hint)
+        self.hint.setWordWrap(True)
+        top.addWidget(self.hint, 1)
         body.addLayout(top)
 
         self.grid = _RoutingGrid()
@@ -457,7 +502,7 @@ class _RoutingTab(QWidget):
         self.grid.cellClicked.connect(self._chose)
         self.grid.setContextMenuPolicy(Qt.ContextMenuPolicy.CustomContextMenu)
         self.grid.customContextMenuRequested.connect(self._right_clicked)
-        body.addWidget(self.grid, 1)
+        body.addWidget(self.grid, 0, Qt.AlignmentFlag.AlignLeft | Qt.AlignmentFlag.AlignTop)
 
         # Mute and solo per device output, one pair per column and the same width, scrolling
         # with the grid: at 128 outputs a plain row of buttons lines up with nothing.
@@ -478,8 +523,10 @@ class _RoutingTab(QWidget):
         self._mute_label.setObjectName("hint")
         self._mute_label.setFixedWidth(ROW_HEADER)
         strip.addWidget(self._mute_label)
-        strip.addWidget(self.mutes, 1)
+        strip.addWidget(self.mutes)
+        strip.addStretch(1)
         body.addLayout(strip)
+        body.addStretch(1)
         self.grid.horizontalScrollBar().valueChanged.connect(
             self.mutes.horizontalScrollBar().setValue)
 
@@ -493,11 +540,15 @@ class _RoutingTab(QWidget):
         rows = [patch.cue_label(i) for i in range(patch.outputs())]
         columns = [f"Output {i + 1}" for i in range(patch.device_outputs())]
         self.grid.set_gains(routing_grid(patch), rows, columns)
+        self.grid.fit()
+        # Again once Qt has laid the headers out, when their real sizes are known.
+        QTimer.singleShot(0, self.grid.fit)
         self.level.blockSignals(True)
         self.level.setValue(fx.gain_to_db(patch.level) if patch.level > 0 else MIN_DB)
         self.level.blockSignals(False)
         self._build_mutes(patch)
-        self._mute_label.setFixedWidth(ROW_HEADER + self.grid.frameWidth() * 2)
+        self._mute_label.setFixedWidth(
+            self.grid.row_header_width + self.grid.frameWidth() * 2)
         self._chosen = (-1, -1)
         self.crosspoint.setEnabled(False)
         self._filling = False
@@ -553,8 +604,8 @@ class _RoutingTab(QWidget):
                 store.append(button)
                 stack.addWidget(button)
             self._mute_row.addWidget(cell)
-        self._mute_row.addStretch(1)
         self._mute_body.adjustSize()
+        self.mutes.setFixedWidth(min(patch.device_outputs() * CELL + 2, 900))
 
     def crosspoints(self) -> list[list[float]]:
         return self.grid.gains()
@@ -811,6 +862,7 @@ class AudioOutputsDialog(QDialog):
         body.addWidget(caption)
 
         self.table = QTableWidget(0, len(self.COLUMNS))
+        self.table.setObjectName("patchList")
         self.table.setHorizontalHeaderLabels(self.COLUMNS)
         self.table.verticalHeader().hide()
         self.table.horizontalHeader().setSectionResizeMode(1, QHeaderView.ResizeMode.Stretch)
@@ -864,11 +916,20 @@ class AudioOutputsDialog(QDialog):
             warning = QTableWidgetItem(patch.warning(names if names else None))
             warning.setForeground(Qt.GlobalColor.red)
             self.table.setItem(index, 3, warning)
-            edit = QPushButton("Edit...")
+            edit = QPushButton("Edit\u2026")
+            edit.setMinimumWidth(EDIT_WIDTH - 12)
             edit.clicked.connect(lambda _=False, i=index: self.edit_patch(i))
             self.table.setCellWidget(index, 4, edit)
         self.table.resizeColumnsToContents()
-        self.table.horizontalHeader().setSectionResizeMode(1, QHeaderView.ResizeMode.Stretch)
+        header = self.table.horizontalHeader()
+        header.setSectionResizeMode(1, QHeaderView.ResizeMode.Stretch)
+        # Buttons are wider on a Mac than the measured text, so the column is set rather
+        # than measured: the Edit button came out reading "dit" on one.
+        header.setSectionResizeMode(4, QHeaderView.ResizeMode.Fixed)
+        self.table.setColumnWidth(4, EDIT_WIDTH)
+        self.table.setColumnWidth(0, max(self.table.columnWidth(0), 150))
+        self.table.setColumnWidth(2, max(self.table.columnWidth(2), 110))
+        self.table.setColumnWidth(3, max(self.table.columnWidth(3), 180))
         if self._patches:
             self.table.selectRow(min(max(chosen, 0), len(self._patches) - 1))
 
