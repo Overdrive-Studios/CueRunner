@@ -92,6 +92,7 @@ def quiet_modals():
          mock.patch.object(QInputDialog, "getText", staticmethod(lambda *a, **k: ("", False))), \
          mock.patch.object(QInputDialog, "getItem", staticmethod(lambda *a, **k: ("", False))), \
          mock.patch.object(QInputDialog, "getInt", staticmethod(lambda *a, **k: (0, False))), \
+         mock.patch.object(QInputDialog, "getDouble", staticmethod(lambda *a, **k: (0.0, False))), \
          mock.patch.object(QDialog, "exec", lambda self: QDialog.DialogCode.Rejected), \
          mock.patch.object(video_out, "_Output", _StubVideoOutput):
         yield
