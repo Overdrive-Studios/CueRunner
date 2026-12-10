@@ -6,8 +6,10 @@ they can overlap, and the mixer is fed to the sound card by audio_io.
 
 from __future__ import annotations
 
+from dataclasses import replace
 import json
 import shlex
+import string
 import subprocess
 import sys
 import tempfile
@@ -17,7 +19,7 @@ from datetime import datetime
 from pathlib import Path
 
 from PySide6.QtCore import QDate, QEvent, QSettings, QThread, Qt, QTime, QTimer, Signal
-from PySide6.QtGui import QAction, QBrush, QColor, QFont, QGuiApplication, QKeySequence, QShortcut
+from PySide6.QtGui import QAction, QBrush, QColor, QFont, QFontInfo, QGuiApplication, QKeySequence, QShortcut
 from PySide6.QtWidgets import (
     QFrame,
     QAbstractItemView,
@@ -101,7 +103,7 @@ from cuerunner.remote import RemoteServer, RemoteState, lan_ip
 from cuerunner.soundboard import Soundboard
 from cuerunner.theme import apply_dark_theme
 from cuerunner.timecode import format_clock, format_duration, format_hms
-from cuerunner import patch_editor, video_probe
+from cuerunner import patch_editor, theme, video_probe
 from cuerunner.timeline_view import TimelineView
 from cuerunner.version import __version__
 
@@ -188,126 +190,91 @@ def _format_duration(ms: int) -> str:
     return f"{hours:02d}:{minutes:02d}:{seconds:02d}.{millis:03d}"
 
 
-MAIN_QSS = """
-/* The whole window is dark, so nothing falls back to the system's light palette and
-   looks like a different app bolted on. Specific widgets override these below. */
-QWidget { background: #3b3b3f; color: #ececf0; font-size: 13px; }
-QLabel { background: transparent; color: #ececf0; }
-QLabel:disabled, QCheckBox:disabled, QRadioButton:disabled { color: #83838c; }
-QMainWindow, QDialog { background: #343438; }
-QMenuBar { background: #2e2e32; color: #ececf0; }
-QMenuBar::item:selected { background: #3b82d6; }
-QMenu { background: #35353a; color: #ececf0; border: 1px solid #2a2a2e; }
-QMenu::item:selected { background: #3b82d6; }
-QMenu::separator { height: 1px; background: #2a2a2e; margin: 4px 8px; }
-QPushButton {
-    background: #4a4a50; color: #ececf0; border: 1px solid #27272b;
-    border-radius: 4px; padding: 5px 12px;
-}
-QPushButton:hover { background: #55555c; }
-QPushButton:pressed { background: #3f3f45; }
-QPushButton:disabled { background: #3e3e43; color: #83838c; border-color: #333338; }
-QLineEdit, QPlainTextEdit, QTextEdit, QSpinBox, QDoubleSpinBox, QComboBox, QKeySequenceEdit {
-    background: #2a2a2e; color: #ececf0; border: 1px solid #27272b;
-    border-radius: 3px; padding: 3px 6px; selection-background-color: #3b82d6;
-}
-QLineEdit:disabled, QPlainTextEdit:disabled, QSpinBox:disabled, QDoubleSpinBox:disabled,
-QComboBox:disabled, QKeySequenceEdit:disabled { background: #343438; color: #83838c; }
-QLineEdit:read-only { background: #343438; color: #c8c8d0; }
-QComboBox::drop-down { border: none; width: 18px; }
-QComboBox QAbstractItemView {
-    background: #35353a; color: #ececf0; selection-background-color: #3b82d6;
-    border: 1px solid #27272b;
-}
-QCheckBox, QRadioButton { background: transparent; color: #ececf0; spacing: 6px; }
-QCheckBox::indicator, QRadioButton::indicator { width: 14px; height: 14px; }
-QCheckBox::indicator { border: 1px solid #6a6a74; border-radius: 3px; background: #2a2a2e; }
-QCheckBox::indicator:checked { background: #3b82d6; border-color: #3b82d6; }
-QCheckBox::indicator:disabled { border-color: #4a4a50; background: #343438; }
-QRadioButton::indicator { border: 1px solid #6a6a74; border-radius: 7px; background: #2a2a2e; }
-QRadioButton::indicator:checked { background: #3b82d6; border-color: #3b82d6; }
-QTabBar::tab {
-    background: #3a3a3f; color: #c8c8d0; border: 1px solid #2a2a2e;
-    padding: 5px 14px; margin-right: 1px;
-}
-QTabBar::tab:selected { background: #4e4e56; color: #ffffff; }
-QTabBar::tab:hover { background: #46464d; }
-QListWidget {
-    background: #2a2a2e; color: #ececf0; border: 1px solid #27272b;
-    selection-background-color: #3b82d6;
-}
-QScrollArea, QScrollArea > QWidget > QWidget { background: #3b3b3f; }
-QFrame#inspectorPage, QWidget#inspectorBar { background: #3b3b3f; }
-QScrollBar:vertical { background: #2e2e32; width: 11px; margin: 0; }
-QScrollBar:horizontal { background: #2e2e32; height: 11px; margin: 0; }
-QScrollBar::handle { background: #55555c; border-radius: 5px; min-height: 24px; min-width: 24px; }
-QScrollBar::handle:hover { background: #64646c; }
-QScrollBar::add-line, QScrollBar::sub-line { height: 0; width: 0; }
-QScrollBar::add-page, QScrollBar::sub-page { background: transparent; }
-QSlider::groove:vertical { background: #2a2a2e; width: 6px; border-radius: 3px; }
-QSlider::handle:vertical {
-    background: #d9d9e0; height: 12px; margin: 0 -5px; border-radius: 3px;
-}
-QProgressBar { background: #2a2a2e; border: 1px solid #27272b; border-radius: 3px; }
-QProgressBar::chunk { background: #3b82d6; }
-QToolTip { background: #26262a; color: #ececf0; border: 1px solid #4a4a50; }
-QWidget#mainWindow { background: #3b3b3f; }
+MAIN_QSS = theme.BASE_QSS + """/* ---- the transport ---- */
 QPushButton#bigGo {
-    background: #c9c3ef; color: #ffffff; border: 1px solid #a9a2db; border-radius: 4px;
-    font-size: 40px; font-weight: 600;
+    background: #1f9d4f; color: #ffffff; border: none; border-radius: 10px;
+    font-size: 38px; font-weight: 700; letter-spacing: 2px;
 }
-QPushButton#bigGo:hover { background: #d7d2f5; }
-QPushButton#bigGo:pressed { background: #b4adde; }
+QPushButton#bigGo:hover { background: #26b85c; }
+QPushButton#bigGo:pressed { background: #18833f; }
+QPushButton#bigGo:disabled { background: #1b2a20; color: #4a5a50; }
 QLabel#standby {
-    background: #56565b; color: #d8d8dc; border: 1px solid #47474c; border-radius: 3px;
-    padding: 10px 12px; font-size: 16px;
+    background: #1d1d22; color: #eceef2; border: none; border-radius: 8px;
+    padding: 12px 16px; font-size: 17px; font-weight: 600;
 }
-QFrame#clockBar { background: #4c4c51; border: 1px solid #47474c; border-radius: 3px; }
+QFrame#clockBar { background: #1d1d22; border: none; border-radius: 8px; }
 QToolButton#toolButton {
-    background: #4a4a4f; color: #f0f0f2; border: 1px solid #5a5a60; border-radius: 3px;
-    padding: 6px 12px; font-size: 13px;
+    background: #26262d; color: #dfe1e8; border: none; border-radius: 6px;
+    padding: 8px 14px; font-size: 13px;
 }
-QToolButton#toolButton:hover { background: #56565c; }
-QToolButton#toolButton:checked { background: #3b82d6; border-color: #3b82d6; color: #ffffff; }
-QToolButton#toolButton[kind="stop"] { background: #5a4a4a; }
-QToolButton#toolButton[kind="pause"] { background: #5e5340; }
-QToolButton#toolButton[kind="panic"] { background: #6e1c1c; border-color: #7e2a2a; }
-QToolButton#toolButton[kind="panic"]:hover { background: #8a2626; }
+QToolButton#toolButton:hover { background: #30303a; color: #ffffff; }
+QToolButton#toolButton:checked { background: #4c8dff; color: #ffffff; }
+QToolButton#toolButton[kind="stop"] { background: #3a2626; color: #e8b4b0; }
+QToolButton#toolButton[kind="stop"]:hover { background: #50312f; color: #ffffff; }
+QToolButton#toolButton[kind="pause"] { background: #3a3122; color: #e8cf9a; }
+QToolButton#toolButton[kind="pause"]:hover { background: #50432b; color: #ffffff; }
+QToolButton#toolButton[kind="panic"] { background: #4a1f1f; color: #ffb8b4; font-weight: 600; }
+QToolButton#toolButton[kind="panic"]:hover { background: #8a2626; color: #ffffff; }
+
+/* ---- the cue list ---- */
 QTableWidget {
-    background: #424246; alternate-background-color: #3a3a3e; color: #ececf0;
-    border: 1px solid #2e2e32; gridline-color: #2e2e32; selection-background-color: #3b82d6;
-    selection-color: #ffffff; font-size: 13px;
+    background: #121216; alternate-background-color: #17171c; color: #dfe1e8;
+    border: none; gridline-color: transparent; font-size: 13px; outline: none;
 }
-QLabel#alert {
-    background: #7a2520; color: #ffe9e7; border: 1px solid #a2342c;
-    border-radius: 4px; padding: 6px 10px; font-size: 13px;
-}
-QPushButton#cartCell {
-    background: #35353a; color: #d6d6de; border: 1px solid #2a2a2e; border-radius: 5px;
-    font-size: 12px; padding: 4px;
-}
-QPushButton#cartCell:disabled { background: #303034; border-color: #2a2a2e; color: #55555c; }
-QPushButton#cartCell[filled="true"] { background: #44444c; color: #ffffff; }
-QPushButton#cartCell:checked { background: #3b82d6; color: #ffffff; border-color: #5a9ae6; }
-QListWidget#listSidebar { background: #2e2e32; border: 1px solid #27272b; }
+QTableWidget::item { padding: 4px 6px; border: none; }
+QTableWidget::item:hover { background: #1d1d24; }
 QTableWidget::item:selected, QTableWidget::item:selected:!active {
-    background: #3b82d6; color: #ffffff;
+    background: #1e3358; color: #ffffff;
 }
+QHeaderView { background: #0e0e11; }
 QHeaderView::section {
-    background: #6a6a70; color: #f5f5f7; border: 0; border-right: 1px solid #4f4f55;
-    padding: 5px 8px; font-size: 13px; font-weight: 600;
+    background: #0e0e11; color: #7e808b; border: none; border-bottom: 1px solid #22222a;
+    padding: 8px 8px; font-size: 11px; font-weight: 600;
 }
+QHeaderView::section:hover { color: #b8bac4; }
+QTableCornerButton::section { background: #0e0e11; border: none; }
+
+/* ---- odds and ends ---- */
+QLabel#alert {
+    background: #3a1a18; color: #ffcbc6; border: 1px solid #6a2a24;
+    border-radius: 6px; padding: 8px 12px; font-size: 13px;
+}
+QLabel#hint { color: #7e808b; font-size: 12px; }
+QPushButton#cartCell {
+    background: #1d1d22; color: #b8bac4; border: 1px solid #26262d; border-radius: 8px;
+    font-size: 12px; padding: 6px;
+}
+QPushButton#cartCell:hover { background: #26262d; color: #ffffff; }
+QPushButton#cartCell:disabled { background: #141418; border-color: #1d1d22; color: #3a3c44; }
+QPushButton#cartCell[filled="true"] { background: #26262d; color: #ffffff; border-color: #35353f; }
+QPushButton#cartCell:checked { background: #4c8dff; color: #ffffff; border-color: #6ba0ff; }
+QListWidget#listSidebar { background: #0f0f13; border: none; border-radius: 6px; }
 QPushButton#modeButton {
-    background: #36363a; color: #a8a8b0; border: 1px solid #47474c; padding: 4px 18px; font-size: 13px;
-    font-weight: 600;
+    background: #1d1d22; color: #8e909b; border: none; padding: 6px 18px;
+    font-size: 12px; font-weight: 600;
 }
-QPushButton#modeButton:hover { background: #45454a; color: #d8d8dc; }
-/* The chosen half has to be obvious at a glance: which mode you are in decides whether
-   the show can be edited, and a shade of grey either way told nobody anything. */
-QPushButton#modeButton:checked {
-    background: #4a90d9; color: #ffffff; border: 1px solid #357ab8;
+QPushButton#modeButton:hover { background: #26262d; color: #dfe1e8; }
+/* Which mode you are in decides whether the show can be edited, so the chosen half has
+   to be obvious: a shade of grey either way told nobody anything. */
+QPushButton#modeButton:checked { background: #4c8dff; color: #ffffff; }
+QLabel#cueCount { color: #7e808b; font-size: 12px; }
+QLabel#statusTitle {
+    color: #6b6d78; font-size: 10px; font-weight: 700; letter-spacing: 1.2px;
 }
-QLabel#cueCount { color: #c8c8cc; font-size: 13px; }
+QLabel#statusValue { color: #eceef2; font-size: 19px; font-weight: 600; }
+QLabel#wallClock { color: #7e808b; font-size: 15px; }
+QLabel#standbyTag {
+    background: #26262d; color: #8e909b; border-radius: 5px;
+    padding: 3px 9px; font-size: 10px; font-weight: 700; letter-spacing: 1.2px;
+}
+QLabel#standbyTag[state="running"] { background: #1f9d4f; color: #ffffff; }
+QLabel#standbyTag[state="paused"] { background: #c08a2e; color: #16161a; }
+QLabel#standbyName { color: #eceef2; font-size: 20px; font-weight: 600; }
+QFrame#standbyBar { background: #1d1d22; border: none; border-radius: 8px; }
+QFrame#toolDivider { background: #26262d; max-width: 1px; min-width: 1px; }
+QLabel#sectionLabel {
+    color: #7e808b; font-size: 11px; font-weight: 700; letter-spacing: 1px;
+}
 """
 
 COLUMNS = ["#", "Name", "Pre-Wait", "Length", "Post-Wait", "Fade In", "Fade Out", "Loop", "Then", "Progress", "Remaining", "Hotkey", "File"]
@@ -382,6 +349,19 @@ class _DownloadWorker(QThread):
         if path is None:  # cancelled by the user: nothing to report
             return
         self.done.emit(str(path))
+
+
+def _figures(size: int) -> QFont:
+    """A face whose digits are all the same width, so a running clock does not shuffle."""
+    font = QFont()
+    font.setStyleHint(QFont.StyleHint.Monospace)
+    for family in ("SF Mono", "Menlo", "Consolas", "DejaVu Sans Mono", "monospace"):
+        font.setFamily(family)
+        if QFontInfo(font).fixedPitch():
+            break
+    font.setPointSize(size - 6)
+    font.setWeight(QFont.Weight.DemiBold)
+    return font
 
 
 def _output_device_names() -> list[str]:
@@ -478,6 +458,38 @@ class RoutingDialog(QDialog):
         if all(not group for group in route):
             return []
         return route
+
+
+class CueTable(QTableWidget):
+    """The cue list, with rows that can be dragged into a new order.
+
+    Qt's own internal move rearranges the view's rows and leaves the show untouched, so
+    the drop is worked out here and handed to the window to do on the cues themselves.
+    """
+
+    rows_dropped = Signal(list, int)  # which rows were dragged, and the row to land above
+
+    def __init__(self, rows: int, columns: int, parent=None) -> None:
+        super().__init__(rows, columns, parent)
+        self.setDragEnabled(True)
+        self.setAcceptDrops(True)
+        self.setDragDropMode(QTableWidget.DragDropMode.InternalMove)
+        self.setDefaultDropAction(Qt.DropAction.MoveAction)
+        self.setDropIndicatorShown(True)
+
+    def dropEvent(self, event) -> None:  # noqa: N802 - Qt naming
+        if event.source() is not self:
+            super().dropEvent(event)
+            return
+        rows = sorted({index.row() for index in self.selectedIndexes()})
+        at = self.indexAt(event.position().toPoint())
+        target = at.row() if at.isValid() else self.rowCount()
+        if at.isValid() and self.visualRect(at).center().y() < event.position().y():
+            target += 1  # dropped on the lower half of a row, so it goes after it
+        event.setDropAction(Qt.DropAction.IgnoreAction)
+        event.accept()
+        if rows:
+            self.rows_dropped.emit(rows, target)
 
 
 class CueCellDelegate(QStyledItemDelegate):
@@ -1731,6 +1743,15 @@ class MainWindow(QMainWindow):
         remove_action = cues_menu.addAction("Remove Cue", self.remove_cue)
         remove_action.setShortcut(QKeySequence("Ctrl+Backspace"))
         cues_menu.addSeparator()
+        for label, slot, key in (
+            ("Duplicate Cue", self.duplicate_cues, "Ctrl+D"),
+            ("Move Cue Up", lambda: self.move_cues(-1), "Ctrl+Shift+Up"),
+            ("Move Cue Down", lambda: self.move_cues(1), "Ctrl+Shift+Down"),
+            ("Renumber Cues...", self.renumber_cues, "Ctrl+R"),
+        ):
+            action = cues_menu.addAction(label, slot)
+            action.setShortcut(QKeySequence(key))
+        cues_menu.addSeparator()
         select_all = cues_menu.addAction("Select All Cues", self.select_all_cues)
         select_all.setShortcut(QKeySequence(QKeySequence.StandardKey.SelectAll))
         audio_menu = self.menuBar().addMenu("Audio")
@@ -1777,6 +1798,18 @@ class MainWindow(QMainWindow):
         help_menu.addAction("Check for Updates...", self.check_for_updates)
         help_menu.addAction(f"About CueRunner {__version__}", self.about)
 
+    def _section_label(self, text: str) -> QLabel:
+        label = QLabel(text)
+        label.setObjectName("sectionLabel")
+        return label
+
+    def _divider(self) -> QFrame:
+        line = QFrame()
+        line.setObjectName("toolDivider")
+        line.setFrameShape(QFrame.Shape.VLine)
+        line.setFixedWidth(1)
+        return line
+
     def _status_title(self, text: str) -> QLabel:
         label = QLabel(text)
         label.setObjectName("statusTitle")
@@ -1785,7 +1818,17 @@ class MainWindow(QMainWindow):
     def _status_value(self, text: str) -> QLabel:
         label = QLabel(text)
         label.setObjectName("statusValue")
+        label.setFont(_figures(19))  # so the digits do not shuffle as the clock runs
         return label
+
+    def _readout(self, title: str, value: QLabel) -> QVBoxLayout:
+        """One labelled figure in the transport bar: a small caption over the number."""
+        column = QVBoxLayout()
+        column.setContentsMargins(0, 0, 0, 0)
+        column.setSpacing(1)
+        column.addWidget(self._status_title(title))
+        column.addWidget(value)
+        return column
 
     def _build_central(self) -> None:
         container = QWidget(self)
@@ -1807,9 +1850,20 @@ class MainWindow(QMainWindow):
 
         screens = QVBoxLayout()
         screens.setSpacing(6)
+        # The cue on standby is the most important thing on the screen, so it is the
+        # largest: a small tag says what state it is in and the name carries the weight.
+        standby = QFrame()
+        standby.setObjectName("standbyBar")
+        standby_row = QHBoxLayout(standby)
+        standby_row.setContentsMargins(14, 10, 14, 10)
+        standby_row.setSpacing(12)
+        self.standby_tag = QLabel("STANDBY")
+        self.standby_tag.setObjectName("standbyTag")
+        standby_row.addWidget(self.standby_tag, 0, Qt.AlignmentFlag.AlignVCenter)
         self.now_label = QLabel("[no cue on standby]")
-        self.now_label.setObjectName("standby")
-        screens.addWidget(self.now_label)
+        self.now_label.setObjectName("standbyName")
+        standby_row.addWidget(self.now_label, 1)
+        screens.addWidget(standby)
         # Problems during a show appear here rather than in a dialog, so nothing blocks.
         self.alert_label = QLabel("")
         self.alert_label.setObjectName("alert")
@@ -1819,28 +1873,31 @@ class MainWindow(QMainWindow):
         clock = QFrame()
         clock.setObjectName("clockBar")
         clock_row = QHBoxLayout(clock)
-        clock_row.setContentsMargins(10, 4, 10, 4)
+        clock_row.setContentsMargins(16, 8, 16, 8)
+        clock_row.setSpacing(0)
         self.trt_label = self._status_value("0:00:00")
         self.track_label = self._status_value(format_clock(0))
         self.remaining_label = self._status_value(format_clock(0))
-        self.wall_label = self._status_value("--:--:--")
-        clock_row.addWidget(self._status_title("TRT"))
-        clock_row.addWidget(self.trt_label)
-        clock_row.addSpacing(22)
-        clock_row.addWidget(self._status_title("TRACK"))
-        clock_row.addWidget(self.track_label)
-        clock_row.addSpacing(22)
-        clock_row.addWidget(self._status_title("REMAINING"))
-        clock_row.addWidget(self.remaining_label)
+        self.wall_label = QLabel("--:--:--")
+        self.wall_label.setObjectName("wallClock")
+        self.wall_label.setFont(_figures(15))
+        for title, value in (("TOTAL", self.trt_label), ("ELAPSED", self.track_label),
+                             ("REMAINING", self.remaining_label)):
+            clock_row.addLayout(self._readout(title, value))
+            clock_row.addSpacing(34)
         clock_row.addStretch(1)
-        clock_row.addWidget(self.wall_label)
+        clock_row.addLayout(self._readout("CLOCK", self.wall_label))
         screens.addWidget(clock)
         top.addLayout(screens, 1)
         layout.addLayout(top)
 
-        # Button row: cue types on the left, transport in the middle, pads on the right.
+        # Button row: adding cues on the left, transport next to it, pads on the right.
+        # The two groups do very different things, so a divider and a caption keep them
+        # apart: on a dark row of identical buttons nothing tells you which is which.
         tools = QHBoxLayout()
         tools.setSpacing(4)
+        tools.addWidget(self._section_label("ADD"))
+        tools.addSpacing(4)
         for text, tip, slot in [
             ("Audio", "Add an audio cue", self.add_audio_cue),
             ("Video", "Add a video cue", self.add_video_cue),
@@ -1861,7 +1918,11 @@ class MainWindow(QMainWindow):
         more.setMenu(more_menu)
         more.setPopupMode(QToolButton.ToolButtonPopupMode.InstantPopup)
         tools.addWidget(more)
-        tools.addSpacing(16)
+        tools.addSpacing(14)
+        tools.addWidget(self._divider())
+        tools.addSpacing(14)
+        tools.addWidget(self._section_label("TRANSPORT"))
+        tools.addSpacing(4)
         self.stop_button = self._tool_button("Stop", "Fade out playing cues over their fade out time", self.stop)
         self.stop_button.setProperty("kind", "stop")
         self.pause_button = self._tool_button("Pause", "Pause or resume all sound", self.toggle_pause)
@@ -1879,13 +1940,14 @@ class MainWindow(QMainWindow):
         tools.addWidget(self.pads_button)
         layout.addLayout(tools)
 
-        self.table = QTableWidget(0, len(COLUMNS), self)
+        self.table = CueTable(0, len(COLUMNS), self)
         self.table.setHorizontalHeaderLabels(COLUMNS)
         self.table.setSelectionBehavior(QAbstractItemView.SelectionBehavior.SelectRows)
         self.table.setSelectionMode(QAbstractItemView.SelectionMode.SingleSelection)
         # Double clicking a cell changes it there and then, the way QLab does it. No dialog.
         self.table.setEditTriggers(QAbstractItemView.EditTrigger.DoubleClicked)
         self.table.setItemDelegate(CueCellDelegate(self.table))
+        self.table.rows_dropped.connect(self.drop_cues)
         self.table.itemChanged.connect(self._cell_edited)
         self.table.setShowGrid(False)
         self.table.setAlternatingRowColors(True)
@@ -2611,6 +2673,12 @@ class MainWindow(QMainWindow):
             bar.setRange(0, 100)
             bar.setValue(0)
             bar.setTextVisible(False)
+            bar.setFixedHeight(6)
+            bar.setObjectName("rowProgress")
+            # An idle row draws nothing at all: the track only appears once the cue runs.
+            # Hiding the widget does not stick, because the view shows its cell widgets
+            # again whenever it lays out, so it is the look that is turned off instead.
+            bar.setProperty("running", False)
             self.table.setCellWidget(row, PROGRESS_COL, bar)
             self._row_bars.append(bar)
 
@@ -2625,15 +2693,23 @@ class MainWindow(QMainWindow):
         self._update_clock()
 
     def _refresh_now_label(self) -> None:
+        """The tag says what is happening; the name beside it says to what."""
         cues = self.show_model.cues
         if self._playing_cue is not None:
-            self.now_label.setText(f"NOW   {self._playing_cue.name}")
+            self._set_standby("NOW", self._playing_cue.name, "running")
             return
         playhead = self._playhead_row()
         if playhead >= 0:
-            self.now_label.setText(f"STANDBY   {cues[playhead].name}")
+            self._set_standby("STANDBY", cues[playhead].name, "")
         else:
-            self.now_label.setText("Standby")
+            self._set_standby("STANDBY", "[no cue on standby]", "")
+
+    def _set_standby(self, tag: str, name: str, state: str) -> None:
+        self.standby_tag.setText(tag)
+        self.standby_tag.setProperty("state", state)
+        self.standby_tag.style().unpolish(self.standby_tag)
+        self.standby_tag.style().polish(self.standby_tag)
+        self.now_label.setText(name)
 
     # --- keyboard -------------------------------------------------------
     def _build_playback_keys(self) -> None:
@@ -3477,6 +3553,172 @@ class MainWindow(QMainWindow):
             if not voice.done and not voice.stop_when_done and voice.tag is target:
                 self.mixer.fade_out(voice, voice.tag.fade_out)
 
+    # --- reordering ------------------------------------------------------
+    def _selected_rows(self) -> list[int]:
+        return sorted({i.row() for i in self.table.selectedIndexes()})
+
+    def _block_at(self, row: int) -> list[int]:
+        """A cue and everything that travels with it: a group takes its children along."""
+        cues = self.show_model.cues
+        if not 0 <= row < len(cues):
+            return []
+        cue = cues[row]
+        if cue.kind != "group":
+            return [row]
+        children = self._group_children(cue.number)
+        return [row] + [i for i in children if i > row]
+
+    def move_cues(self, step: int) -> None:
+        """Move the selected cues up or down the list, groups and all."""
+        if not self._editing:
+            return
+        cues = self.show_model.cues
+        rows = self._selected_rows()
+        if not rows:
+            return
+        block = self._block_at(rows[0]) if len(rows) == 1 else rows
+        block = sorted(set(block))
+        if not block or block[-1] >= len(cues):
+            return
+        if step < 0 and block[0] == 0:
+            return
+        if step > 0 and block[-1] == len(cues) - 1:
+            return
+        # Step over whatever is next as a whole, so a group is never broken into.
+        if step < 0:
+            neighbour = self._block_at(self._start_of_block(block[0] - 1))
+        else:
+            neighbour = self._block_at(block[-1] + 1)
+        if not neighbour or set(neighbour) & set(block):
+            return
+        self._remember("Move Cues")
+        moving = [cues[i] for i in block]
+        others = [cues[i] for i in neighbour]
+        rest = [c for i, c in enumerate(cues) if i not in set(block) | set(neighbour)]
+        at = min(block[0], neighbour[0])
+        before = rest[:at] if step < 0 else rest[:at]
+        after = rest[len(before):]
+        ordered = (moving + others) if step < 0 else (others + moving)
+        self.show_model.cues = before + ordered + after
+        self._refresh_table()
+        first = len(before) if step < 0 else len(before) + len(others)
+        self.table.clearSelection()
+        for offset in range(len(moving)):
+            self.table.selectRow(first + offset)
+
+    def drop_cues(self, rows: list[int], target: int) -> None:
+        """Put the dragged cues where they were dropped, groups and children together."""
+        if not self._editing or not rows:
+            self._refresh_table()
+            return
+        cues = self.show_model.cues
+        moving: list[int] = []
+        for row in rows:
+            for index in self._block_at(row):
+                if index not in moving:
+                    moving.append(index)
+        moving = sorted(set(moving))
+        if target in moving:  # dropped inside itself, so nothing to do
+            self._refresh_table()
+            return
+        self._remember("Move Cues")
+        taken = [cues[i] for i in moving]
+        rest = [c for i, c in enumerate(cues) if i not in set(moving)]
+        before = sum(1 for i in moving if i < target)
+        at = max(0, min(target - before, len(rest)))
+        self.show_model.cues = rest[:at] + taken + rest[at:]
+        self._refresh_table()
+        self.table.clearSelection()
+        for offset in range(len(taken)):
+            self.table.selectRow(at + offset)
+
+    def _start_of_block(self, row: int) -> int:
+        """Where the block containing this row begins: a child points back at its group."""
+        cues = self.show_model.cues
+        if not 0 <= row < len(cues):
+            return row
+        parent = cues[row].parent
+        if not parent:
+            return row
+        for index in range(row, -1, -1):
+            if cues[index].number == parent:
+                return index
+        return row
+
+    def duplicate_cues(self) -> None:
+        """Copy the selected cues in just below themselves, with fresh numbers."""
+        if not self._editing:
+            return
+        rows = self._selected_rows()
+        if not rows:
+            return
+        block = sorted(set(self._block_at(rows[0]) if len(rows) == 1 else rows))
+        cues = self.show_model.cues
+        self._remember("Duplicate Cues")
+        copies = []
+        renumbered: dict[str, str] = {}
+        for row in block:
+            copy = replace(cues[row])
+            copy.number = self._free_number(cues[row].number, renumbered)
+            renumbered[cues[row].number] = copy.number
+            copy.play_count = cues[row].play_count
+            copies.append(copy)
+        for copy, row in zip(copies, block):  # a copied child follows its copied group
+            parent = cues[row].parent
+            if parent in renumbered:
+                copy.parent = renumbered[parent]
+        at = block[-1] + 1
+        self.show_model.cues = cues[:at] + copies + cues[at:]
+        self._refresh_table()
+        self.table.clearSelection()
+        for offset in range(len(copies)):
+            self.table.selectRow(at + offset)
+
+    def _free_number(self, base: str, taken: dict[str, str]) -> str:
+        """A number like the one given that nothing else is using.
+
+        A letter is added rather than a dot: 12a reads as a cue beside 12, where 12.1
+        would read as something inside a group called 12.
+        """
+        used = {c.number for c in self.show_model.all_cues()} | set(taken.values())
+        stem = (base or "1").rstrip(string.ascii_lowercase) or base or "1"
+        for letter in string.ascii_lowercase:
+            if f"{stem}{letter}" not in used:
+                return f"{stem}{letter}"
+        for suffix in range(2, 1000):
+            if f"{stem}-{suffix}" not in used:
+                return f"{stem}-{suffix}"
+        return f"{stem}-copy"
+
+    def renumber_cues(self) -> None:
+        """Renumber the selected cues from a starting number, as QLab does."""
+        if not self._editing:
+            return
+        rows = self._selected_rows() or list(range(len(self.show_model.cues)))
+        if not rows:
+            return
+        start, ok = QInputDialog.getDouble(
+            self, "Renumber cues", "Start at:", 1.0, 0.0, 99999.0, 1)
+        if not ok:
+            return
+        step, ok = QInputDialog.getDouble(
+            self, "Renumber cues", "Increase by:", 1.0, 0.01, 1000.0, 2)
+        if not ok:
+            return
+        self._remember("Renumber Cues")
+        cues = self.show_model.cues
+        renamed: dict[str, str] = {}
+        for offset, row in enumerate(rows):
+            value = start + offset * step
+            number = f"{value:g}"
+            renamed[cues[row].number] = number
+            cues[row].number = number
+        for cue in self.show_model.all_cues():  # children keep pointing at their group
+            if cue.parent in renamed:
+                cue.parent = renamed[cue.parent]
+        self._refresh_table()
+        self._refresh_inspector()
+
     def _group_children(self, number: str) -> list[int]:
         return [i for i, c in enumerate(self.show_model.cues) if c.parent == number]
 
@@ -4145,12 +4387,24 @@ class MainWindow(QMainWindow):
             self.mixer.set_ducked(self._mic_chain.gate_open, self.show_model.duck_level)
         self._update_clock()
 
+    @staticmethod
+    def _show_progress(bar, running: bool) -> None:
+        if bool(bar.property("running")) == running:
+            return
+        bar.setProperty("running", running)
+        if not running:
+            bar.setValue(0)
+        bar.style().unpolish(bar)
+        bar.style().polish(bar)
+
     def _update_clock(self) -> None:
         voice = next((v for v in reversed(self._cue_voices) if v.tag is self._playing_cue and not v.done), None)
         row = self._row_of(self._playing_cue)
         if voice is None or self.mixer is None:
             self.track_label.setText(format_clock(0))
             self.remaining_label.setText(format_clock(0))
+            for bar in self._row_bars:
+                self._show_progress(bar, False)
             return
 
         rate = self.mixer.rate
@@ -4161,8 +4415,12 @@ class MainWindow(QMainWindow):
         remaining_ms = max(0, duration_ms - position_ms)
         self.track_label.setText(format_clock(position_ms))
         self.remaining_label.setText(format_clock(remaining_ms))
+        for index, bar in enumerate(self._row_bars):
+            if index != row:
+                self._show_progress(bar, False)
         if 0 <= row < len(self._row_bars) and duration_ms > 0:
             self._row_bars[row].setValue(min(100, position_ms * 100 // duration_ms))
+            self._show_progress(self._row_bars[row], True)
         item = self.table.item(row, REMAINING_COL)
         if item is not None:
             item.setText(format_clock(remaining_ms))

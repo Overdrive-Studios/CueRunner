@@ -23,14 +23,14 @@ from PySide6.QtWidgets import (
     QWidget,
 )
 
-from cuerunner import fx
+from cuerunner import fx, theme
 from cuerunner.model import MAX_PATCH_OUTPUTS, AudioPatch, routing_grid
 
 SYSTEM_OUTPUT = "System output"  # what QLab calls using whatever the machine is set to
 
 # Mute and solo have to read at a glance across 128 outputs, so they get their own colours
 # rather than the faint checked state a plain tool button has.
-EDITOR_QSS = """
+EDITOR_QSS = theme.BASE_QSS + """
 QToolButton#patchMute, QToolButton#patchSolo {
     background: #3a3a40; color: #c8c8d0; border: 1px solid #4a4a50; border-radius: 3px;
     padding: 2px 0; font-size: 11px; font-weight: 600;
