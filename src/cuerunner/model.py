@@ -141,13 +141,82 @@ def _prune(path: Path, keep: int) -> None:
         stale.unlink()
 
 
+MAX_PATCH_OUTPUTS = 128  # what QLab allows, for cue outputs and for device outputs alike
+
+
 @dataclass
 class AudioPatch:
-    """A named audio output, as QLab calls a patch: a device and how many channels it has."""
+    """An audio output patch: a device, and everything that happens on the way to it.
+
+    Audio leaves a cue on its *cue outputs*, which are the columns of the matrix in the
+    Levels tab. The patch is what carries those to the *device outputs*, the physical
+    outputs of the sound card. In between it can be routed any way round, levelled, and
+    run through effects, which is what the patch editor is for.
+    """
 
     name: str = "Patch 1"
     device: str = ""  # empty means the system default output
-    channels: int = 2
+    channels: int = 2  # device outputs
+    cue_outputs: int = 0  # 1 to 128; 0 means as many as the device has
+    level: float = 1.0  # the whole patch's level, the control top left of the routing matrix
+    cue_names: list[str] = field(default_factory=list)  # per cue output; empty means its number
+    cue_groups: list[int] = field(default_factory=list)  # 1 or 2, for effects that need a pair
+    cue_effects: list[list] = field(default_factory=list)  # per cue output
+    device_groups: list[int] = field(default_factory=list)
+    device_effects: list[list] = field(default_factory=list)
+    device_mutes: list[bool] = field(default_factory=list)
+    device_solos: list[bool] = field(default_factory=list)
+    routing: list[list[float]] = field(default_factory=list)  # [cue output][device output] gain
+
+    def outputs(self) -> int:
+        """How many cue outputs this patch carries, kept inside what the app allows.
+
+        Zero means it has never been set, so it follows the device: a patch nobody has
+        edited gives cues one output per output the sound card has, which is what the app
+        did before patches could be edited at all.
+        """
+        wanted = int(self.cue_outputs or 0)
+        if wanted <= 0:
+            wanted = int(self.channels or 2)
+        return max(1, min(wanted, MAX_PATCH_OUTPUTS))
+
+    def device_outputs(self) -> int:
+        return max(1, min(int(self.channels or 2), MAX_PATCH_OUTPUTS))
+
+    def cue_label(self, index: int) -> str:
+        """What this cue output is called under the faders in the Levels tab."""
+        if 0 <= index < len(self.cue_names) and str(self.cue_names[index]).strip():
+            return str(self.cue_names[index])
+        return str(index + 1)
+
+    def crosspoint(self, cue_output: int, device_output: int) -> float:
+        """The level at one crossing of the routing matrix.
+
+        With nothing set, cue output 1 goes to device output 1 and so on down, which is
+        what QLab starts a patch with.
+        """
+        try:
+            return float(self.routing[cue_output][device_output])
+        except (IndexError, TypeError, ValueError):
+            return 1.0 if cue_output == device_output else 0.0
+
+    def set_crosspoint(self, cue_output: int, device_output: int, gain: float) -> None:
+        self.routing = routing_grid(self)
+        self.routing[cue_output][device_output] = max(0.0, float(gain))
+
+    def warning(self, available: list[str] | None = None) -> str:
+        """What is wrong with this patch, in the words QLab uses, or "" when it is fine."""
+        if available is not None and self.device and self.device not in available:
+            return "Audio output device missing."
+        if self.device_outputs() < 1:
+            return "Audio device has no outputs."
+        return ""
+
+
+def routing_grid(patch: AudioPatch) -> list[list[float]]:
+    """The patch's routing as a full grid, filled in from the defaults where it is not set."""
+    return [[patch.crosspoint(row, column) for column in range(patch.device_outputs())]
+            for row in range(patch.outputs())]
 
 
 def _default_patches() -> list[AudioPatch]:

@@ -115,6 +115,50 @@ def format_route(route: list[list[int]]) -> str:
     return " ".join("+".join(str(o) for o in group) for group in route)
 
 
+def patch_stage(patch, rate: int, chain_for=None) -> PatchStage:
+    """Build the running form of an audio output patch.
+
+    chain_for turns a list of saved effects into something with a process() method; it is
+    left out when effects are not wanted, such as in a quick test of the routing.
+    """
+    from cuerunner.model import routing_grid  # here, so the engine stays importable alone
+
+    grid = routing_grid(patch)
+    matrix = np.array(grid, dtype=np.float32) if grid else np.zeros((1, 1), dtype=np.float32)
+    outs = patch.device_outputs()
+    gains = output_gains(
+        [0.0] * outs,  # dB, so zero is unity
+        list(patch.device_mutes) + [False] * outs,
+        list(patch.device_solos) + [False] * outs,
+        outs,
+    )
+    return PatchStage(
+        matrix=matrix,
+        level=max(0.0, float(patch.level)),
+        gains=gains,
+        cue_chains=_chains(patch.cue_effects, patch.cue_groups, patch.outputs(), rate, chain_for),
+        device_chains=_chains(patch.device_effects, patch.device_groups, outs, rate, chain_for),
+    )
+
+
+def _chains(effects: list, groups: list, count: int, rate: int, chain_for) -> list:
+    """Work out which columns each output's effects run over, skipping the empty ones."""
+    if chain_for is None:
+        return []
+    out = []
+    index = 0
+    while index < count:
+        width = 2 if index < len(groups) and int(groups[index] or 1) == 2 else 1
+        width = min(width, count - index)
+        saved = effects[index] if index < len(effects) else None
+        if saved:
+            chain = chain_for(saved, rate, width)
+            if chain is not None:
+                out.append((index, width, chain))
+        index += width
+    return out
+
+
 def default_matrix(clip_channels: int, out_channels: int) -> np.ndarray:
     """Routing from clip channels to output channels.
 
@@ -244,10 +288,70 @@ class Voice:
         return True
 
 
+class PatchStage:
+    """What an audio output patch does on the way from the cue outputs to the sound card.
+
+    In order: effects on each cue output, the routing matrix, effects on each device
+    output, then the device mutes and solos and the patch's own level. Built once when
+    the patch changes and then left alone, because this runs in the audio callback.
+    """
+
+    def __init__(self, matrix: np.ndarray, level: float = 1.0,
+                 gains: np.ndarray | None = None,
+                 cue_chains: list | None = None,
+                 device_chains: list | None = None) -> None:
+        self.matrix = matrix.astype(np.float32)
+        self.level = float(level)
+        self.gains = None if gains is None else gains.astype(np.float32)
+        self.cue_chains = cue_chains or []  # (first column, how many, chain)
+        self.device_chains = device_chains or []
+        rows, columns = self.matrix.shape
+        straight = rows == columns and np.array_equal(self.matrix, np.eye(rows, dtype=np.float32))
+        self.pass_through = (straight and self.level == 1.0 and not self.cue_chains
+                             and not self.device_chains
+                             and (self.gains is None or bool(np.all(self.gains == 1.0))))
+
+    def apply(self, block: np.ndarray) -> np.ndarray:
+        """Carry a block of cue outputs through to device outputs."""
+        if self.pass_through:
+            return block
+        block = _run_chains(block, self.cue_chains)
+        out = block @ self.matrix
+        out = _run_chains(out, self.device_chains)
+        if self.gains is not None:
+            out *= self.gains[None, :]
+        if self.level != 1.0:
+            out *= self.level
+        return out
+
+
+def _run_chains(block: np.ndarray, chains: list) -> np.ndarray:
+    """Run each output's effects over its own column, or its pair of columns when grouped."""
+    if not chains:
+        return block
+    out = block
+    for start, width, chain in chains:
+        stop = min(start + width, out.shape[1])
+        if start >= out.shape[1] or chain is None:
+            continue
+        if out is block:
+            out = block.copy()
+        try:
+            out[:, start:stop] = chain.process(out[:, start:stop])
+        except Exception:
+            pass  # a bad effect must never stop the show
+    return out
+
+
 class Mixer:
-    def __init__(self, rate: int = 48000, out_channels: int = 2) -> None:
+    def __init__(self, rate: int = 48000, out_channels: int = 2,
+                 cue_outputs: int | None = None) -> None:
         self.rate = rate
         self.out_channels = out_channels
+        # Cues play out of these; the patch carries them to the device's own outputs. With
+        # no patch set up the two are the same thing and nothing extra happens.
+        self.cue_outputs = int(cue_outputs or out_channels)
+        self.patch: PatchStage | None = None
         self.paused = False
         self._voices: list[Voice] = []
         self._lock = threading.Lock()
@@ -291,10 +395,10 @@ class Mixer:
         self._duck_target = level if ducked else 1.0
 
     def render(self, frames: int) -> np.ndarray:
-        out = np.zeros((frames, self.out_channels), dtype=np.float32)
+        out = np.zeros((frames, self.cue_outputs), dtype=np.float32)
         with self._lock:
             if self.paused:
-                return out
+                return np.zeros((frames, self.out_channels), dtype=np.float32)
             self._duck_current += (self._duck_target - self._duck_current) * 0.2
             for voice in self._voices:
                 if voice.done or voice.paused:
@@ -309,6 +413,15 @@ class Mixer:
                 if voice.should_end():
                     voice.done = True
             self._voices = [v for v in self._voices if not v.done]
+            patch = self.patch
+        if patch is not None:
+            out = patch.apply(out)
+        if out.shape[1] != self.out_channels:  # a patch was changed mid-block
+            fixed = np.zeros((frames, self.out_channels), dtype=np.float32)
+            width = min(out.shape[1], self.out_channels)
+            fixed[:, :width] = out[:, :width]
+            out = fixed
+        out = np.ascontiguousarray(out, dtype=np.float32)
         np.clip(out, -1.0, 1.0, out=out)
         return out
 
