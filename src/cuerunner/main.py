@@ -19,7 +19,7 @@ from datetime import datetime
 from pathlib import Path
 
 from PySide6.QtCore import QDate, QEvent, QSettings, QThread, Qt, QTime, QTimer, Signal
-from PySide6.QtGui import QAction, QBrush, QColor, QFont, QFontInfo, QGuiApplication, QKeySequence, QShortcut
+from PySide6.QtGui import QAction, QBrush, QColor, QFont, QFontDatabase, QFontInfo, QGuiApplication, QKeySequence, QShortcut
 from PySide6.QtWidgets import (
     QFrame,
     QAbstractItemView,
@@ -352,14 +352,20 @@ class _DownloadWorker(QThread):
 
 
 def _figures(size: int) -> QFont:
-    """A face whose digits are all the same width, so a running clock does not shuffle."""
-    font = QFont()
-    font.setStyleHint(QFont.StyleHint.Monospace)
-    for family in ("SF Mono", "Menlo", "Consolas", "DejaVu Sans Mono", "monospace"):
-        font.setFamily(family)
+    """A face whose digits are all the same width, so a running clock does not shuffle.
+
+    The named faces are tried first because they look better than most machines' default,
+    but what Qt reports as the system's fixed font is the one that is always there, so
+    that is the fallback rather than hoping a name happens to exist.
+    """
+    for family in ("SF Mono", "Menlo", "Consolas", "DejaVu Sans Mono"):
+        font = QFont(family)
+        font.setStyleHint(QFont.StyleHint.Monospace)
         if QFontInfo(font).fixedPitch():
             break
-    font.setPointSize(size - 6)
+    else:
+        font = QFontDatabase.systemFont(QFontDatabase.SystemFont.FixedFont)
+    font.setPointSize(max(7, size - 6))
     font.setWeight(QFont.Weight.DemiBold)
     return font
 

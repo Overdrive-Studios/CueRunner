@@ -145,3 +145,16 @@ def test_the_add_and_transport_buttons_are_told_apart(window):
     labels = [w.text() for w in window.findChildren(QtWidgets.QLabel)
               if w.objectName() == "sectionLabel"]
     assert "ADD" in labels and "TRANSPORT" in labels
+
+
+def test_the_clock_still_gets_fixed_digits_when_no_named_face_is_there(app):
+    """A Windows runner reported every named face as not fixed, and nothing caught it."""
+    from PySide6.QtGui import QFontInfo
+
+    import cuerunner.main as main_module
+
+    with mock.patch.object(main_module, "QFontInfo") as info:
+        info.return_value.fixedPitch.return_value = False
+        font = main_module._figures(19)
+    assert QFontInfo(font).fixedPitch()
+    assert font.pointSize() > 0
