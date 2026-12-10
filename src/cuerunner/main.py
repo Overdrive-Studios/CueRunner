@@ -19,7 +19,7 @@ from datetime import datetime
 from pathlib import Path
 
 from PySide6.QtCore import QDate, QEvent, QSettings, QThread, Qt, QTime, QTimer, Signal
-from PySide6.QtGui import QAction, QBrush, QColor, QFont, QFontDatabase, QFontInfo, QGuiApplication, QKeySequence, QShortcut
+from PySide6.QtGui import QAction, QBrush, QColor, QFont, QFontDatabase, QFontMetrics, QGuiApplication, QKeySequence, QShortcut
 from PySide6.QtWidgets import (
     QFrame,
     QAbstractItemView,
@@ -351,23 +351,41 @@ class _DownloadWorker(QThread):
         self.done.emit(str(path))
 
 
+def _even_digits(font: QFont) -> bool:
+    """True when 0 to 9 all take the same width in this font.
+
+    This is the thing that actually matters for a clock, and it can be measured. Asking
+    QFontInfo whether a font is fixed pitch cannot be relied on: it answers about the
+    face Qt resolved to, and on both macOS and Windows it has said no about fonts whose
+    digits are perfectly even.
+    """
+    metrics = QFontMetrics(font)
+    widths = {metrics.horizontalAdvance(str(digit)) for digit in range(10)}
+    return len(widths) == 1
+
+
 def _figures(size: int) -> QFont:
     """A face whose digits are all the same width, so a running clock does not shuffle.
 
     The named faces are tried first because they look better than most machines' default,
-    but what Qt reports as the system's fixed font is the one that is always there, so
-    that is the fallback rather than hoping a name happens to exist.
+    then Qt's own fixed font, and each is measured rather than taken on trust.
     """
-    for family in ("SF Mono", "Menlo", "Consolas", "DejaVu Sans Mono"):
-        font = QFont(family)
-        font.setStyleHint(QFont.StyleHint.Monospace)
-        if QFontInfo(font).fixedPitch():
+    candidates = [QFont(name) for name in ("SF Mono", "Menlo", "Consolas", "DejaVu Sans Mono")]
+    for font in candidates:
+        font.setStyleHint(QFont.StyleHint.Monospace, QFont.StyleStrategy.PreferMatch)
+    candidates.append(QFontDatabase.systemFont(QFontDatabase.SystemFont.FixedFont))
+    chosen = candidates[-1]
+    for font in candidates:
+        probe = QFont(font)
+        probe.setPointSize(max(7, size - 6))
+        if _even_digits(probe):
+            chosen = font
             break
-    else:
-        font = QFontDatabase.systemFont(QFontDatabase.SystemFont.FixedFont)
-    font.setPointSize(max(7, size - 6))
-    font.setWeight(QFont.Weight.DemiBold)
-    return font
+    chosen = QFont(chosen)
+    chosen.setPointSize(max(7, size - 6))
+    chosen.setFixedPitch(True)
+    chosen.setWeight(QFont.Weight.DemiBold)
+    return chosen
 
 
 def _output_device_names() -> list[str]:

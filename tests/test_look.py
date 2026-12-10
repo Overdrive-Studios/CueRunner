@@ -110,12 +110,17 @@ def test_a_progress_bar_is_wound_back_when_its_cue_stops(window):
 
 # --- the transport ----------------------------------------------------
 def test_the_clock_uses_digits_of_one_width(window):
-    """A clock in a proportional face shuffles sideways as the seconds tick."""
-    from PySide6.QtGui import QFontInfo
+    """A clock whose digits differ in width shuffles sideways as the seconds tick.
+
+    Measured rather than asked: QFontInfo's fixed-pitch answer is about the face Qt
+    resolved to and has come back false on both macOS and Windows for fonts whose digits
+    are perfectly even.
+    """
+    from cuerunner.main import _even_digits
 
     for label in (window.trt_label, window.track_label, window.remaining_label,
                   window.wall_label):
-        assert QFontInfo(label.font()).fixedPitch(), label.objectName()
+        assert _even_digits(label.font()), label.objectName()
 
 
 def test_the_cue_on_standby_is_the_largest_thing_in_the_bar(window):
@@ -147,14 +152,25 @@ def test_the_add_and_transport_buttons_are_told_apart(window):
     assert "ADD" in labels and "TRANSPORT" in labels
 
 
-def test_the_clock_still_gets_fixed_digits_when_no_named_face_is_there(app):
-    """A Windows runner reported every named face as not fixed, and nothing caught it."""
-    from PySide6.QtGui import QFontInfo
+def test_the_clock_still_gets_a_face_when_none_of_the_named_ones_are_there(app):
+    """A Windows runner had none of the named faces, and there was no fallback."""
+    import cuerunner.main as main_module
+
+    with mock.patch.object(main_module, "_even_digits", return_value=False):
+        font = main_module._figures(19)
+    assert font.pointSize() > 0
+    assert font.fixedPitch()  # asked for, even where nothing could be measured
+
+
+def test_the_digit_measure_notices_when_widths_differ(app):
+    """The measure has to be able to say no, or it guards nothing."""
+    from PySide6.QtGui import QFont, QFontMetrics
 
     import cuerunner.main as main_module
 
-    with mock.patch.object(main_module, "QFontInfo") as info:
-        info.return_value.fixedPitch.return_value = False
-        font = main_module._figures(19)
-    assert QFontInfo(font).fixedPitch()
-    assert font.pointSize() > 0
+    class Uneven(QFontMetrics):
+        def horizontalAdvance(self, text, *args):  # noqa: N802 - Qt naming
+            return 7 if text == "1" else 10
+
+    with mock.patch.object(main_module, "QFontMetrics", Uneven):
+        assert main_module._even_digits(QFont()) is False
