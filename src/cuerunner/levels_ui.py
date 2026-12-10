@@ -29,6 +29,7 @@ class OutputLevels(QWidget):
         super().__init__(parent)
         self._busy = False
         self._strips: list[dict] = []
+        self._captions: list[str] = []
         self._row = QHBoxLayout(self)
         self._row.setContentsMargins(0, 0, 0, 0)
         self._row.setSpacing(14)
@@ -64,18 +65,25 @@ class OutputLevels(QWidget):
         self._row.insertLayout(self._row.count() - 1, column)
         return {"slider": slider, "readout": readout, "mute": mute, "solo": solo, "column": column}
 
-    def set_outputs(self, count: int) -> None:
-        """Rebuild the strip for a given number of outputs, keeping the main fader first."""
+    def set_outputs(self, count: int, names: list | None = None) -> None:
+        """Rebuild the strip for a given number of outputs, keeping the main fader first.
+
+        names are what the patch calls its cue outputs; without them the faders are just
+        numbered, which is what a patch that has not been renamed gives us anyway.
+        """
         count = max(0, int(count))
-        if self._strips and len(self._strips) - 1 == count:
+        wanted = [str(names[i]) if names and i < len(names) else str(i + 1)
+                  for i in range(count)]
+        if self._strips and len(self._strips) - 1 == count and wanted == self._captions:
             return
         self._busy = True
         for strip in self._strips:
             _clear(strip["column"])
             self._row.removeItem(strip["column"])
         self._strips = [self._make_strip("main", False)]
-        for index in range(count):
-            self._strips.append(self._make_strip(str(index + 1), True))
+        for caption in wanted:
+            self._strips.append(self._make_strip(caption, True))
+        self._captions = wanted
         self._busy = False
 
     def output_count(self) -> int:

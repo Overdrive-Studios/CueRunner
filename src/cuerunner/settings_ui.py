@@ -41,6 +41,7 @@ NOTE_FLOOR = 140  # and never narrower than this
 
 # Shortcut rows: (row label, button text, key the main window passes in).
 DEVICE_ACTIONS = [
+    ("Audio outputs", "Edit...", "audio_patches"),
     ("Output device", "Choose...", "output"),
     ("Talkback mic input", "Choose...", "mic"),
     ("Recording input", "Choose...", "record_input"),

@@ -74,6 +74,7 @@ from cuerunner.engine import (
     default_matrix,
     load_clip,
     probe_duration_ms,
+    patch_stage as engine_patch_stage,
     route_matrix,
 )
 from cuerunner.cart_view import CartView
@@ -100,7 +101,7 @@ from cuerunner.remote import RemoteServer, RemoteState, lan_ip
 from cuerunner.soundboard import Soundboard
 from cuerunner.theme import apply_dark_theme
 from cuerunner.timecode import format_clock, format_duration, format_hms
-from cuerunner import video_probe
+from cuerunner import patch_editor, video_probe
 from cuerunner.timeline_view import TimelineView
 from cuerunner.version import __version__
 
@@ -383,80 +384,6 @@ class _DownloadWorker(QThread):
         self.done.emit(str(path))
 
 
-class PatchDialog(QDialog):
-    """Name the audio outputs the show plays through, as QLab's audio patches do.
-
-    A patch is a name, a device and a channel count. Cues choose a patch on their I/O tab.
-    """
-
-    COLUMNS = ["Name", "Device", "Channels"]
-
-    def __init__(self, patches: list[AudioPatch], parent=None) -> None:
-        super().__init__(parent)
-        self.setWindowTitle("Audio Patches")
-        self.resize(620, 300)
-        self._devices = _output_device_names()
-
-        self.table = QTableWidget(0, len(self.COLUMNS), self)
-        self.table.setHorizontalHeaderLabels(self.COLUMNS)
-        self.table.horizontalHeader().setStretchLastSection(True)
-        for patch in patches:
-            self._add_row(patch)
-
-        add = QPushButton("+")
-        remove = QPushButton("\u2212")
-        add.clicked.connect(lambda: self._add_row(AudioPatch(name=self._next_name())))
-        remove.clicked.connect(self._remove_row)
-        buttons = QDialogButtonBox(QDialogButtonBox.StandardButton.Ok | QDialogButtonBox.StandardButton.Cancel)
-        buttons.accepted.connect(self.accept)
-        buttons.rejected.connect(self.reject)
-
-        row = QHBoxLayout()
-        row.addWidget(add)
-        row.addWidget(remove)
-        row.addStretch(1)
-        layout = QVBoxLayout(self)
-        layout.addWidget(QLabel("Cues choose one of these on their I/O tab."))
-        layout.addWidget(self.table, 1)
-        layout.addLayout(row)
-        layout.addWidget(buttons)
-
-    def _next_name(self) -> str:
-        return f"Patch {self.table.rowCount() + 1}"
-
-    def _add_row(self, patch: AudioPatch) -> None:
-        row = self.table.rowCount()
-        self.table.insertRow(row)
-        self.table.setItem(row, 0, QTableWidgetItem(patch.name))
-        device = QComboBox()
-        device.addItem("System default output", "")
-        for name in self._devices:
-            device.addItem(name, name)
-        device.setCurrentIndex(max(0, device.findData(patch.device)))
-        self.table.setCellWidget(row, 1, device)
-        channels = QSpinBox()
-        channels.setRange(1, MAX_CHANNELS)
-        channels.setValue(max(1, patch.channels))
-        self.table.setCellWidget(row, 2, channels)
-
-    def _remove_row(self) -> None:
-        row = self.table.currentRow()
-        if row >= 0 and self.table.rowCount() > 1:  # a show always keeps at least one patch
-            self.table.removeRow(row)
-
-    def result_patches(self) -> list[AudioPatch]:
-        patches = []
-        for row in range(self.table.rowCount()):
-            item = self.table.item(row, 0)
-            name = (item.text().strip() if item else "") or f"Patch {row + 1}"
-            patches.append(AudioPatch(
-                name=name,
-                device=self.table.cellWidget(row, 1).currentData() or "",
-                channels=self.table.cellWidget(row, 2).value(),
-            ))
-        return patches or [AudioPatch()]
-
-
 def _output_device_names() -> list[str]:
     try:
         from cuerunner.audio_io import output_devices
@@ -464,6 +391,26 @@ def _output_device_names() -> list[str]:
         return [devices_label(d) for d in output_devices()]
     except Exception:
         return []
+
+
+def _output_device_choices() -> list[tuple[str, str]]:
+    """Every output device as (what to show, what to store), for a patch's device menu."""
+    try:
+        from cuerunner.audio_io import output_devices
+
+        return [(f"{devices_label(d)} — {min(d.channels, MAX_CHANNELS)} out", d.name)
+                for d in output_devices()]
+    except Exception:
+        return []
+
+
+def _patch_chain(effects: list, rate: int, channels: int):
+    """Turn a patch output's saved effects into something that can process audio."""
+    try:
+        chain = fx.Chain(effects=list(effects), rate=rate, channels=max(1, channels))
+    except Exception:
+        return None
+    return None if chain.flat() else chain
 
 
 class RoutingDialog(QDialog):
@@ -1076,13 +1023,17 @@ class MainWindow(QMainWindow):
         from cuerunner import audio_io
 
         channels = min(device.channels, MAX_CHANNELS)
-        mixer = Mixer(rate=int(device.samplerate), out_channels=channels)
+        patch = self._patches()[0]
+        patch.channels = channels  # the device decides how many outputs there really are
+        mixer = Mixer(rate=int(device.samplerate), out_channels=channels,
+                      cue_outputs=patch.outputs())
         output = audio_io.AudioOutput(mixer, device)
         output.start()
         if self.output is not None:
             self.output.close()
         self.output = output
         self.mixer = mixer
+        self._apply_patch()
         self._clips = {}
         self._cue_voices = []
         self._playing_cue = None
@@ -1390,6 +1341,22 @@ class MainWindow(QMainWindow):
             self.show_model.audio_patches = [AudioPatch()]
         return self.show_model.audio_patches
 
+    def _apply_patch(self) -> None:
+        """Put the first patch's routing, levels and effects onto the mixer.
+
+        A show plays through one device at a time, so the patch that counts is the first
+        one. Called whenever the patch is edited, so a change is heard straight away.
+        """
+        if self.mixer is None:
+            return
+        patch = self._patches()[0]
+        patch.channels = min(max(1, self.mixer.out_channels), MAX_CHANNELS)
+        try:
+            self.mixer.cue_outputs = patch.outputs()
+            self.mixer.patch = engine_patch_stage(patch, self.mixer.rate, _patch_chain)
+        except Exception as exc:
+            self._cue_problem("Audio patch", str(exc), modal_when_editing=False)
+
     def _patch_for(self, cue: Cue):
         """The patch a cue plays out of: the one it names, else the first."""
         patches = self._patches()
@@ -1404,20 +1371,60 @@ class MainWindow(QMainWindow):
         chosen = self._patch_for(cue)
         self.insp_patch.setCurrentIndex(max(0, self.insp_patch.findData(chosen.name)))
         device = chosen.device or "system default output"
-        self.insp_patch_format.setText(f"{chosen.channels} out \u2014 {device}")
+        self.insp_patch_format.setText(
+            f"{chosen.outputs()} cue outputs \u2192 {chosen.device_outputs()} out \u2014 {device}")
 
     def _refresh_levels_tab(self, cue: Cue, editable: bool) -> None:
-        self.insp_levels.set_outputs(self._patch_for(cue).channels)
+        patch = self._patch_for(cue)
+        # The faders are the patch's cue outputs, under the names the patch gives them.
+        self.insp_levels.set_outputs(patch.outputs(),
+                                     [patch.cue_label(i) for i in range(patch.outputs())])
         self.insp_levels.set_values(fx.gain_to_db(cue.volume), cue.output_levels,
                                     cue.output_mutes, cue.output_solos)
         self.insp_levels.set_editable(editable)
 
     def edit_audio_patches(self) -> None:
-        """Name the outputs the show plays through, as QLab's audio patches do."""
-        dialog = PatchDialog(self._patches(), self)
+        """The Audio Outputs list, from which each patch's own editor is opened."""
+        self._remember("Audio Patches")
+        dialog = patch_editor.AudioOutputsDialog(
+            self._patches(), _output_device_choices(), self._device_outputs, self)
         if dialog.exec() == QDialog.DialogCode.Accepted:
-            self.show_model.audio_patches = dialog.result_patches()
+            self.show_model.audio_patches = dialog.patches()
+            self._apply_patch()
             self._refresh_inspector()
+        elif self._undo:
+            self._undo.pop()  # nothing changed, so there is nothing to undo
+            self._refresh_undo_actions()
+
+    def edit_patch_for_selected(self) -> None:
+        """Open the editor straight onto the patch the selected cue plays through."""
+        cue = self._selected_cue()
+        patches = self._patches()
+        patch = self._patch_for(cue) if cue is not None else patches[0]
+        self._remember("Audio Patch")
+        editor = patch_editor.PatchEditor(patch, _output_device_choices(), patches, self)
+        editor.set_device_outputs(self._device_outputs(patch.device))
+        if editor.exec() == QDialog.DialogCode.Accepted:
+            patches[patches.index(patch)] = editor.patch()
+            self._apply_patch()
+            self._refresh_inspector()
+        elif self._undo:
+            self._undo.pop()
+            self._refresh_undo_actions()
+
+    def _device_outputs(self, name: str) -> int:
+        """How many outputs the named device has; the open one when it is the one in use."""
+        if self.mixer is not None and (not name or name == self._patches()[0].device):
+            return self.mixer.out_channels
+        try:
+            from cuerunner import audio_io
+
+            for device in audio_io.output_devices():
+                if device.name == name:
+                    return min(device.channels, MAX_CHANNELS)
+        except Exception:
+            pass
+        return self.mixer.out_channels if self.mixer is not None else 2
 
     def _refresh_effects(self, cue: Cue) -> None:
         """Fill the effect list, keeping whichever effect was being edited selected."""
@@ -1541,7 +1548,7 @@ class MainWindow(QMainWindow):
         if not 0 <= row < len(cues) or not self._editing:
             return
         cue = cues[row]
-        out_channels = self.mixer.out_channels if self.mixer is not None else MAX_CHANNELS
+        out_channels = self.mixer.cue_outputs if self.mixer is not None else MAX_CHANNELS
         dialog = RoutingDialog(cue.route, out_channels, self)
         if dialog.exec() == QDialog.DialogCode.Accepted:
             cue.route = dialog.result_route()
@@ -2198,7 +2205,11 @@ class MainWindow(QMainWindow):
         self.insp_file_format = QLabel("—")
         self.insp_patch = QComboBox()
         self.insp_patch_format = QLabel("—")
-        self.insp_edit_patches = QPushButton("Edit Audio Patches…")
+        self.insp_edit_patches = QPushButton("Audio Outputs…")
+        self.insp_edit_patches.setToolTip("The list of audio output patches in this show.")
+        self.insp_edit_this_patch = QPushButton("Edit…")
+        self.insp_edit_this_patch.setToolTip("Open the patch this cue plays through.")
+        self.insp_edit_this_patch.setMaximumWidth(80)
         self.insp_route_label = QLabel("Default")
         self.insp_route_label.setWordWrap(True)
         self.insp_route_button = QPushButton("Routing…")
@@ -2207,7 +2218,12 @@ class MainWindow(QMainWindow):
         iogrid.addWidget(QLabel("Format:"), 1, 0)
         iogrid.addWidget(self.insp_file_format, 1, 1, 1, 2)
         iogrid.addWidget(QLabel("Audio Output:"), 2, 0)
-        iogrid.addWidget(self.insp_patch, 2, 1)
+        patch_row = QHBoxLayout()
+        patch_row.setContentsMargins(0, 0, 0, 0)
+        patch_row.setSpacing(6)
+        patch_row.addWidget(self.insp_patch, 1)
+        patch_row.addWidget(self.insp_edit_this_patch)
+        iogrid.addLayout(patch_row, 2, 1)
         iogrid.addWidget(self.insp_edit_patches, 2, 2)
         iogrid.addWidget(QLabel("Format:"), 3, 0)
         iogrid.addWidget(self.insp_patch_format, 3, 1, 1, 2)
@@ -2250,8 +2266,13 @@ class MainWindow(QMainWindow):
         self.insp_levels_scroll.setHorizontalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAsNeeded)
         self.insp_levels_scroll.setVerticalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAlwaysOff)
         lgrid.addWidget(self.insp_levels_scroll, 0, 2, 5, 1)
-        lgrid.addWidget(QLabel("main is the cue's own level; the numbered faders are its outputs."),
-                        5, 0, 1, 3)
+        self.insp_edit_patch = QPushButton("Edit Audio Patch\u2026")
+        self.insp_edit_patch.setToolTip(
+            "Open the patch this cue plays through: its outputs, their names, "
+            "the routing to the sound card, and the effects on the way out.")
+        lgrid.addWidget(self.insp_edit_patch, 5, 0)
+        lgrid.addWidget(QLabel("main is the cue's own level; the other faders are the "
+                               "patch's cue outputs."), 5, 1, 1, 2)
         lgrid.setColumnStretch(2, 1)
         lgrid.setRowStretch(6, 1)
         built_pages["Levels"] = levels_page
@@ -2368,6 +2389,7 @@ class MainWindow(QMainWindow):
             self.insp_loop_out, self.insp_trigger_tc, self.insp_route_button, self.insp_patch,
             self.insp_set_default, self.insp_set_silent, self.insp_clear_mutes,
             self.insp_clear_solos, self.insp_view_map, self.insp_edit_patches,
+            self.insp_edit_this_patch, self.insp_edit_patch,
             self.insp_wave, self.insp_timeline,
             self.insp_fade_in, self.insp_fade_out, self.insp_start_time, self.insp_end_time,
             self.insp_trim, self.insp_play_once, self.insp_play_count, self.insp_infinite,
@@ -2380,6 +2402,8 @@ class MainWindow(QMainWindow):
         self.insp_route_button.clicked.connect(self._inspector_routing)
         self.insp_view_map.clicked.connect(self._inspector_routing)
         self.insp_edit_patches.clicked.connect(self.edit_audio_patches)
+        self.insp_edit_this_patch.clicked.connect(self.edit_patch_for_selected)
+        self.insp_edit_patch.clicked.connect(self.edit_patch_for_selected)
         self.insp_levels.changed.connect(self._inspector_apply)
         self.insp_fx_list.currentRowChanged.connect(lambda _: self._refresh_effect_fields())
         self.insp_fx_params.changed.connect(self._inspector_apply)
@@ -3646,7 +3670,7 @@ class MainWindow(QMainWindow):
         clip = self._clip(cue.file)
         voice = Voice(
             clip=clip,
-            matrix=route_matrix(cue.route, clip.channels, self.mixer.out_channels),
+            matrix=route_matrix(cue.route, clip.channels, self.mixer.cue_outputs),
             loop=cue.loop,
             loop_start=self._loop_frames(cue)[0],
             loop_end=self._loop_frames(cue)[1],
@@ -3724,7 +3748,7 @@ class MainWindow(QMainWindow):
             for c in self.show_model.cues if c.kind == "group" and c.number != cue.number
         ]
         dialog = CueDialog(
-            cue, self, self.mixer.out_channels if self.mixer is not None else MAX_CHANNELS,
+            cue, self, self.mixer.cue_outputs if self.mixer is not None else MAX_CHANNELS,
             video_choices=video_out.output_choices(self.show_model.video_routes),
             groups=groups,
         )
@@ -3922,7 +3946,7 @@ class MainWindow(QMainWindow):
                 return
             voice = Voice(
                 clip=clip,
-                matrix=route_matrix(cue.route, clip.channels, self.mixer.out_channels),
+                matrix=route_matrix(cue.route, clip.channels, self.mixer.cue_outputs),
                 loop=cue.loop,
                 loop_start=self._loop_frames(cue)[0],
                 loop_end=self._loop_frames(cue)[1],
@@ -4053,13 +4077,13 @@ class MainWindow(QMainWindow):
         except Exception as exc:
             self._cue_problem("Cannot play pad", f"{pad.name}\n\n{exc}")
             return
-        self.mixer.add(Voice(clip=clip, matrix=route_matrix(pad.route, clip.channels, self.mixer.out_channels)))
+        self.mixer.add(Voice(clip=clip, matrix=route_matrix(pad.route, clip.channels, self.mixer.cue_outputs)))
 
     def _pad_routing(self, index: int) -> None:
         pad = self._pad_at(index)
         if pad is None:
             return
-        out = self.mixer.out_channels if self.mixer is not None else 2
+        out = self.mixer.cue_outputs if self.mixer is not None else 2
         dialog = RoutingDialog(pad.route, out, self)
         if dialog.exec() == QDialog.DialogCode.Accepted:
             pad.route = dialog.result_route()
@@ -4353,6 +4377,7 @@ class MainWindow(QMainWindow):
 
     def open_settings(self) -> None:
         actions = {
+            "audio_patches": self.edit_audio_patches,
             "output": self.choose_output,
             "mic": self.choose_mic,
             "record_input": self.choose_record_input,
@@ -4475,7 +4500,7 @@ class MainWindow(QMainWindow):
 
             chain = MicChain()
             suppressor = FeedbackSuppressor(rate=self.mixer.rate)
-            voice = LiveVoice(channels=1, matrix=default_matrix(1, self.mixer.out_channels), rate=self.mixer.rate, tag="mic")
+            voice = LiveVoice(channels=1, matrix=default_matrix(1, self.mixer.cue_outputs), rate=self.mixer.rate, tag="mic")
             mic = audio_io.MicInput(
                 self._mic_device,
                 self.mixer.rate,
@@ -4507,7 +4532,7 @@ class MainWindow(QMainWindow):
     # --- Venue radio --------------------------------------------------
 
     def radio_routing(self) -> None:
-        out = self.mixer.out_channels if self.mixer is not None else 2
+        out = self.mixer.cue_outputs if self.mixer is not None else 2
         dialog = RoutingDialog(self.show_model.radio.route, out, self)
         if dialog.exec() == QDialog.DialogCode.Accepted:
             self.show_model.radio.route = dialog.result_route()
@@ -4558,7 +4583,7 @@ class MainWindow(QMainWindow):
             self._cue_problem("Venue Radio", modal_when_editing=False, detail=f"Could not play {Path(path).name}:\n{exc}")
             self.stop_radio()
             return
-        voice = Voice(clip=clip, matrix=route_matrix(self.show_model.radio.route, clip.channels, self.mixer.out_channels), bed=True, tag=kind)
+        voice = Voice(clip=clip, matrix=route_matrix(self.show_model.radio.route, clip.channels, self.mixer.cue_outputs), bed=True, tag=kind)
         self.mixer.add(voice)
         self._radio_voice = voice
 
