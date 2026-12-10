@@ -106,6 +106,15 @@ QProgressBar::chunk { background: #4c8dff; border-radius: 4px; }
 QProgressBar#rowProgress { background: transparent; }
 QProgressBar#rowProgress[running="true"] { background: #1d1d24; }
 QProgressBar#rowProgress::chunk { background: #1f9d4f; border-radius: 3px; }
+/* ---- the cue bar ---- */
+QScrollArea#cueBar { background: #1d1d22; border: none; border-radius: 8px; }
+QScrollArea#cueBar > QWidget > QWidget { background: transparent; }
+QToolButton#cueButton {
+    background: transparent; color: #a8aab4; border: none; border-radius: 6px;
+    padding: 4px 2px 3px 2px; font-size: 10px;
+}
+QToolButton#cueButton:hover { background: #2a2a31; color: #ffffff; }
+QToolButton#cueButton:pressed { background: #35353f; }
 QToolTip {
     background: #1d1d22; color: #eceef2; border: 1px solid #35353f;
     border-radius: 6px; padding: 6px 8px;

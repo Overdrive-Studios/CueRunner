@@ -19,7 +19,7 @@ from cuerunner import fx  # noqa: E402
 from cuerunner.engine import Clip, Mixer, Voice, default_matrix, patch_stage  # noqa: E402
 from cuerunner.model import MAX_PATCH_OUTPUTS, AudioPatch, Show, routing_grid  # noqa: E402
 from cuerunner.patch_editor import (  # noqa: E402
-    SYSTEM_OUTPUT, AudioOutputsDialog, PatchEditor,
+    CELL, EDIT_WIDTH, SYSTEM_OUTPUT, AudioOutputsDialog, PatchEditor,
 )
 
 
@@ -455,3 +455,78 @@ def test_the_list_works_on_copies_until_it_is_accepted(app):
         assert original.name == "Original"
     finally:
         dialog.close()
+
+
+# --- the grid fits what is in it ---------------------------------------
+# Tony: "You've missed stuff" - the grid stretched into an empty panel and the
+# scrollbars ate the last column, so the right-hand outputs could not be reached.
+def _grid_of(app, columns, rows=2):
+    patch = AudioPatch(name="Wide", channels=columns, cue_outputs=rows)
+    dialog = PatchEditor(patch, [("Big interface", "big")])
+    dialog.show()
+    dialog.tabs.setCurrentIndex(1)  # Patch Routing
+    app.processEvents()
+    return dialog
+
+
+def test_a_small_grid_needs_no_scrollbars(app):
+    dialog = _grid_of(app, 2)
+    grid = dialog.routing_tab.grid
+    assert grid.horizontalScrollBar().isVisible() is False
+    assert grid.verticalScrollBar().isVisible() is False
+    dialog.close()
+
+
+def test_the_last_device_output_is_reachable_on_a_wide_patch(app):
+    dialog = _grid_of(app, 16)
+    grid = dialog.routing_tab.grid
+    last = grid.columnCount() - 1
+    right = grid.columnViewportPosition(last) + grid.columnWidth(last)
+    assert right <= grid.viewport().width(), f"column {last + 1} is cut off"
+    dialog.close()
+
+
+def test_the_grid_is_only_as_wide_as_its_columns(app):
+    dialog = _grid_of(app, 4)
+    grid = dialog.routing_tab.grid
+    columns = 4 * CELL
+    assert columns < grid.width() < columns + grid.verticalHeader().width() + 20
+    dialog.close()
+
+
+def test_a_very_wide_patch_scrolls_instead_of_running_off_the_window(app):
+    dialog = _grid_of(app, 64)
+    grid = dialog.routing_tab.grid
+    assert grid.width() <= 940
+    assert grid.horizontalScrollBar().isVisible() is True
+    dialog.close()
+
+
+def test_the_crossings_are_big_enough_to_hit(app):
+    dialog = _grid_of(app, 4)
+    grid = dialog.routing_tab.grid
+    assert grid.columnWidth(0) >= 28
+    assert grid.rowHeight(0) >= 28
+    dialog.close()
+
+
+def test_the_device_output_names_stand_up_the_page(app):
+    dialog = _grid_of(app, 8)
+    header = dialog.routing_tab.grid.horizontalHeader()
+    assert header.height() > CELL * 2, "no room for the names to stand up"
+    dialog.close()
+
+
+def test_the_edit_button_is_not_clipped(app):
+    """On the Mac the Edit... button read as 'dit'."""
+    dialog = AudioOutputsDialog([AudioPatch(name="Main PA", channels=8)],
+                                [("Scarlett 18i20", "scarlett")])
+    dialog.show()
+    app.processEvents()
+    table = dialog.table
+    column = table.columnCount() - 1
+    assert table.columnWidth(column) >= EDIT_WIDTH
+    button = table.cellWidget(0, column)
+    assert button is not None
+    assert button.width() >= button.sizeHint().width(), "the Edit button is clipped"
+    dialog.close()

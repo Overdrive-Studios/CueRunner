@@ -146,10 +146,18 @@ def test_go_is_green_and_not_the_old_lavender():
     assert green > red and green > blue
 
 
-def test_the_add_and_transport_buttons_are_told_apart(window):
+def test_the_cue_bar_is_a_row_of_its_own_under_the_transport(window):
+    """The add buttons used to sit beside the transport with an ADD label.
+
+    Every kind of cue is on its own bar now, so the label went with them.
+    """
     labels = [w.text() for w in window.findChildren(QtWidgets.QLabel)
               if w.objectName() == "sectionLabel"]
-    assert "ADD" in labels and "TRANSPORT" in labels
+    assert "TRANSPORT" in labels
+    assert "ADD" not in labels
+    bar = window.findChild(QtWidgets.QScrollArea, "cueBar")
+    assert bar is not None
+    assert bar.y() > window.stop_button.y(), "the cue bar sits under the transport"
 
 
 def test_the_clock_still_gets_a_face_when_none_of_the_named_ones_are_there(app):
