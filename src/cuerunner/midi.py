@@ -97,18 +97,24 @@ def input_port_names() -> list[str]:
 class MidiInput:
     def __init__(self, port_name: str, on_command: Callable[[str], None],
                  mapping: dict[str, str] | None = None,
-                 on_trigger: Callable[[tuple[str, int, int]], None] | None = None) -> None:
+                 on_trigger: Callable[[tuple[str, int, int]], None] | None = None,
+                 on_raw: Callable[[object], None] | None = None) -> None:
         import mido
 
         self._mapping = dict(DEFAULT_MAP if mapping is None else mapping)
         self._on_command = on_command
         self._on_trigger = on_trigger  # raw messages, for cues with their own MIDI trigger
+        # Everything that arrives, for the workspace controls and for Capture. The window
+        # decides what a message means, because that depends on settings it owns.
+        self._on_raw = on_raw
         self._port = mido.open_input(port_name, callback=self._callback)
 
     def set_mapping(self, mapping: dict[str, str]) -> None:
         self._mapping = dict(mapping)
 
     def _callback(self, message) -> None:
+        if self._on_raw is not None:
+            self._on_raw(message)
         command = command_for(self._mapping, key_for(message))
         if command is not None:
             self._on_command(command)

@@ -61,6 +61,7 @@ from PySide6.QtWidgets import (
     QWidget,
 )
 
+from cuerunner import controls as controls_model
 from cuerunner import allenheath, artnet, console_ui, fx, vst, launcher, midi, mtc, netsend, osc, sacn, settings_ui, spotify, spotify_ui, updater, video_out, waveform
 from cuerunner.devices import DeviceInfo, label as devices_label
 from cuerunner.countdown import Countdown
@@ -127,24 +128,42 @@ GROUP_MODE_LABELS = [
 ]
 CONTINUE_MODES = [("Do not continue", "none"), ("Auto-follow", "follow"), ("Auto-continue", "continue")]
 
-# QLab's playback keys, from its Default Keyboard Controls. These are single keys with no
-# modifier, so they are ignored while the cursor is in a field the user is typing in.
-# (method name, key, what it does - the last is what the Help > Keyboard Shortcuts window shows)
-PLAYBACK_KEYS = [
-    ("go", "Space", "GO: start the cue at the playhead"),
-    ("_panic_pressed", "Esc", "Panic: fade everything out. Press twice to cut it dead"),
-    ("panic_selected", "S", "Panic the selected cue. Press twice to cut it dead"),
-    ("pause_selected", "P", "Pause or resume the selected cue"),
-    ("pause_all", "[", "Pause everything"),
-    ("resume_all", "]", "Resume everything"),
-    ("load_selected", "L", "Load the selected cue, ready to start instantly"),
-    ("toggle_flag", "F", "Flag or unflag the selected cue"),
-    ("edit_cue_name", "Q", "Edit the cue's name"),
-    ("edit_cue_notes", "O", "Edit the cue's notes"),
-    ("edit_cue_pre_wait", "E", "Edit the cue's pre-wait"),
-    ("edit_cue_post_wait", "W", "Edit the cue's post-wait"),
-    ("cycle_continue", "C", "Cycle the cue's continue mode"),
-    ("edit_selected", "T", "Open the full cue editor"),
+# The continue modes that carry on into the next cue without a GO. A run of these is
+# one sequence, which is what the Playhead Sequence controls step over.
+AUTO_CONTINUE = ("follow", "continue")
+
+# What each shortcut does, for the Help > Keyboard Shortcuts window. The keys themselves
+# and their defaults live in controls.py, because a show can change every one of them in
+# Settings > Controls > Keyboard.
+KEY_NOTES = {
+    "panic_all": "Panic: fade everything out. Press twice to cut it dead",
+    "go": "GO: start the cue at the playhead",
+    "preview_selected": "Start the selected cue without using up a GO",
+    "audition_go": "GO on the audition output",
+    "audition_preview": "Preview the selected cue on the audition output",
+    "load_selected": "Load the selected cue, ready to start instantly",
+    "panic_selected": "Panic the selected cue. Press twice to cut it dead",
+    "pause_selected": "Pause or resume the selected cue",
+    "pause_all": "Pause everything",
+    "resume_all": "Resume everything",
+    "edit_cue_number": "Edit the cue's number",
+    "edit_cue_name": "Edit the cue's name",
+    "edit_cue_notes": "Edit the cue's notes",
+    "edit_cue_target": "Edit what the cue points at",
+    "cycle_target_type": "Cycle what kind of thing the cue points at",
+    "edit_cue_pre_wait": "Edit the cue's pre-wait",
+    "edit_cue_duration": "Edit the cue's action duration",
+    "edit_cue_post_wait": "Edit the cue's post-wait",
+    "cycle_continue": "Cycle the cue's continue mode",
+    "toggle_flag": "Flag or unflag the selected cue",
+}
+
+# The single keys a show starts with. Escape is not in Settings: a single press always
+# panics and a double press always hard stops, so that anyone can stop a show on an
+# unfamiliar machine.
+PLAYBACK_KEYS = [("_panic_pressed", "Esc", "Panic: fade everything out. Press twice to cut it dead")] + [
+    (name, key, KEY_NOTES.get(name, label))
+    for name, label, key in controls_model.SHORTCUTS
 ]
 
 # Escape is the emergency stop, so it works even if the cursor happens to be in a field.
@@ -1005,6 +1024,12 @@ class MainWindow(QMainWindow):
         self._midi: MidiInput | None = None
         self._midi_commands: queue.Queue[str] = queue.Queue()
         self._midi_triggers: queue.Queue[tuple[str, int, int]] = queue.Queue()
+        # Everything that arrives, for the workspace controls and for Capture.
+        self._midi_raw: queue.Queue = queue.Queue()
+        self._osc_in: queue.Queue[str] = queue.Queue()
+        self._osc_server = None
+        self._capture_midi_to = None
+        self._capture_osc_to = None
         self._wall_clock_fired: dict[str, str] = {}  # cue number -> the day it last fired
         self._ducking: Cue | None = None  # the cue currently ducking the others
         self._tc_listen: mtc.TimecodeInput | None = None  # incoming MIDI Timecode
@@ -1840,6 +1865,11 @@ class MainWindow(QMainWindow):
         midi.addAction("Stop Input", self.stop_midi)
         midi.addSeparator()
         midi.addAction("Mapping...", self.edit_midi_mapping)
+        osc_menu = control_menu.addMenu("OSC")
+        osc_menu.addAction("Listen for OSC", self.start_osc_listen)
+        osc_menu.addAction("Stop Listening", self.stop_osc_listen)
+        osc_menu.addSeparator()
+        osc_menu.addAction("Controls...", lambda: self.open_settings("Controls"))
         timecode = control_menu.addMenu("Timecode")
         timecode.addAction("Listen for Timecode...", self.start_timecode_listen)
         timecode.addAction("Stop Listening", self.stop_timecode_listen)
@@ -2782,9 +2812,25 @@ class MainWindow(QMainWindow):
 
     # --- keyboard -------------------------------------------------------
     def _build_playback_keys(self) -> None:
-        """QLab's single-key playback controls, which work anywhere but a text field."""
+        """The single-key controls, as the workspace has them set.
+
+        Built from the show rather than from a fixed table, because Settings > Controls
+        lets every one of them be changed or taken away.
+        """
+        for shortcut in getattr(self, "_playback_keys", []):
+            shortcut.setEnabled(False)
+            shortcut.deleteLater()
         self._playback_keys = []
-        for name, key, _ in PLAYBACK_KEYS:
+        # Escape first, and never from the settings: a single press panics and a double
+        # press hard stops, on every machine, whatever else has been changed.
+        escape = QShortcut(QKeySequence("Esc"), self)
+        escape.activated.connect(lambda: self._run_playback_key("_panic_pressed"))
+        self._playback_keys.append(escape)
+        keys = self.show_model.controls
+        for name in controls_model.SHORTCUT_NAMES:
+            key = keys.key_for(name)
+            if not key or not hasattr(self, name):
+                continue
             shortcut = QShortcut(QKeySequence(key), self)
             shortcut.activated.connect(lambda n=name: self._run_playback_key(n))
             self._playback_keys.append(shortcut)
@@ -2810,6 +2856,92 @@ class MainWindow(QMainWindow):
         if name not in ALWAYS_KEYS and self._typing():
             return
         getattr(self, name)()
+
+    # --- the commands the workspace controls can run --------------------
+    def preview_selected(self) -> None:
+        """Start the selected cue where it stands, without using up a GO.
+
+        The playhead goes back where it was afterwards, so GO still carries on from the
+        cue that was standing by.
+        """
+        row = self._selected_row()
+        if row < 0:
+            return
+        standing = self._playhead_row()
+        self.go_row(row)
+        if standing >= 0 and standing < len(self.show_model.cues):
+            self.table.selectRow(standing)
+
+    def audition_go(self) -> None:
+        """GO on the audition output.
+
+        There is no separate audition output yet, so this plays normally. The key is
+        here so that a desk or a keyboard set up for it keeps working when there is.
+        """
+        self.go()
+
+    def audition_preview(self) -> None:
+        self.preview_selected()
+
+    def panic_all(self) -> None:
+        self.panic()
+
+    def reset_all(self) -> None:
+        """Stop everything and put the playhead back at the top of the list."""
+        self.hard_stop()
+        if self.show_model.cues and not self.showing_cart():
+            self.table.selectRow(0)
+
+    def playhead_next(self) -> None:
+        self._move_playhead(1)
+
+    def playhead_previous(self) -> None:
+        self._move_playhead(-1)
+
+    def playhead_next_sequence(self) -> None:
+        self._move_playhead(1, sequence=True)
+
+    def playhead_previous_sequence(self) -> None:
+        self._move_playhead(-1, sequence=True)
+
+    def _move_playhead(self, step: int, sequence: bool = False) -> None:
+        """Move the playhead a cue, or a sequence at a time.
+
+        A sequence is a run of cues that follow each other without a GO, so moving by
+        sequence lands on the next cue that someone has to press GO for.
+        """
+        cues = self.show_model.cues
+        if not cues or self.showing_cart():
+            return
+        row = self._playhead_row()
+        row = 0 if row < 0 else row
+        target = max(0, min(len(cues) - 1, row + step))
+        if sequence:
+            # A sequence is a run of cues that follow each other without a GO. Moving by
+            # sequence lands on the next cue someone actually has to press GO for.
+            while 0 < target < len(cues) - 1 and cues[target - 1].then in AUTO_CONTINUE:
+                moved = max(0, min(len(cues) - 1, target + step))
+                if moved == target:
+                    break
+                target = moved
+        self.table.selectRow(target)
+
+    def edit_cue_number(self) -> None:
+        self._focus_inspector("Basics", self.insp_number)
+
+    def edit_cue_target(self) -> None:
+        self._focus_inspector("Basics", self.insp_target)
+
+    def edit_cue_duration(self) -> None:
+        self._focus_inspector("Basics", self.insp_duration)
+
+    def cycle_target_type(self) -> None:
+        """Put the cursor in the target field, which is what there is to cycle so far.
+
+        QLab cycles a Fade or Reset cue between a cue, a cue list and an audio output.
+        Those targets do not exist here yet, so this does the useful half of it.
+        """
+        self.edit_cue_target()
 
     def panic_selected(self) -> None:
         """Fade the selected cue out, or cut it dead on a second press."""
@@ -3333,7 +3465,10 @@ class MainWindow(QMainWindow):
 
     def show_shortcuts(self) -> None:
         """The keyboard shortcut list, which is the only way anyone finds the single keys."""
-        rows = [f"{key}\u2003{what}" for _, key, what in PLAYBACK_KEYS]
+        keys = self.show_model.controls
+        rows = [f"Esc\u2003{KEY_NOTES.get('panic_all', 'Panic: fade everything out. Press twice to cut it dead')}"]
+        rows += [f"{keys.key_for(name)}\u2003{KEY_NOTES.get(name, label)}"
+                 for name, label, _ in controls_model.SHORTCUTS if keys.key_for(name)]
         rows.append("")
         rows.append("Menu items show their own shortcuts beside them.")
         QMessageBox.information(self, "Keyboard Shortcuts", "\n".join(rows))
@@ -4448,6 +4583,10 @@ class MainWindow(QMainWindow):
             self._run_command(self._midi_commands.get_nowait())
         while not self._midi_triggers.empty():
             self._fire_midi_trigger(self._midi_triggers.get_nowait())
+        while not self._midi_raw.empty():
+            self._on_midi_message(self._midi_raw.get_nowait())
+        while not self._osc_in.empty():
+            self._on_osc_message(self._osc_in.get_nowait())
         self._check_wall_clock()
         self._check_ducking()
         self._follow_playhead()
@@ -4566,7 +4705,8 @@ class MainWindow(QMainWindow):
             return
         try:
             self._midi = MidiInput(name, self._midi_commands.put, mapping=self.show_model.midi_map,
-                                   on_trigger=self._midi_triggers.put)
+                                   on_trigger=self._midi_triggers.put,
+                                   on_raw=self._midi_raw.put)
         except Exception as exc:
             QMessageBox.critical(self, "MIDI", f"Could not open that MIDI port:\n{exc}")
 
@@ -4702,7 +4842,7 @@ class MainWindow(QMainWindow):
         if self._midi is not None:
             self._midi.set_mapping(self.show_model.midi_map)
 
-    def open_settings(self) -> None:
+    def open_settings(self, page: str = "") -> None:
         actions = {
             "audio_patches": self.edit_audio_patches,
             "output": self.choose_output,
@@ -4711,10 +4851,96 @@ class MainWindow(QMainWindow):
             "radio_settings": self.radio_settings,
             "radio_routing": self.radio_routing,
             "midi_mapping": self.edit_midi_mapping,
+            "capture_midi": self._capture_next_midi,
+            "capture_osc": self._capture_next_osc,
         }
         dialog = settings_ui.SettingsDialog(self.show_model, self, actions)
-        if dialog.exec() == QDialog.DialogCode.Accepted:
+        if page:
+            dialog.show_page(page)
+        accepted = dialog.exec() == QDialog.DialogCode.Accepted
+        self._capture_midi_to = None
+        self._capture_osc_to = None
+        if accepted:
             settings_ui.apply_settings(self.show_model, dialog.values())
+            # The shortcuts live on the window, so changing them in Settings means
+            # building them again.
+            self._build_playback_keys()
+
+    # --- workspace controls: MIDI and OSC in --------------------------
+    def _on_midi_message(self, message) -> None:
+        """Decide what an incoming MIDI message means, with the workspace settings in hand.
+
+        Capture comes first: while a row on the Controls page is waiting for a message,
+        the next one fills that row in instead of running anything.
+        """
+        if getattr(message, "type", "") == "sysex":
+            found = controls_model.msc_command(self.show_model.controls, bytes(message.data))
+            if found is not None:
+                self._run_control(*found)
+            return
+        parts = controls_model.message_parts(message)
+        if self._capture_midi_to is not None and parts is not None:
+            if self.show_model.controls.listens_on(controls_model.message_channel(message)):
+                handler, self._capture_midi_to = self._capture_midi_to, None
+                handler(parts)
+                return
+        command = controls_model.command_for_message(self.show_model.controls, message)
+        if command:
+            self._run_control(command)
+
+    def _on_osc_message(self, address: str) -> None:
+        if self._capture_osc_to is not None:
+            handler, self._capture_osc_to = self._capture_osc_to, None
+            handler(address)
+            return
+        command = controls_model.command_for_osc(self.show_model.controls, address)
+        if command:
+            self._run_control(command)
+
+    def _capture_next_midi(self, handler) -> None:
+        self._capture_midi_to = handler
+
+    def _capture_next_osc(self, handler) -> None:
+        self._capture_osc_to = handler
+
+    def _run_control(self, command: str, cue_number: str = "") -> None:
+        """Run one of the fifteen workspace commands, whichever way it arrived.
+
+        A cue number comes from MIDI Show Control, which can aim GO, STOP, RESUME and
+        LOAD at one cue by its number rather than at whatever is standing by.
+        """
+        if cue_number:
+            row = next((i for i, cue in enumerate(self.show_model.cues)
+                        if cue.number == cue_number), -1)
+            if row < 0:
+                return
+            self.table.selectRow(row)
+            if command == "go":
+                self.go_row(row)
+                return
+        handler = getattr(self, command, None)
+        if callable(handler):
+            handler()
+
+    def start_osc_listen(self, port: int | None = None) -> None:
+        """Listen for OSC so a desk can drive the show.
+
+        The port is the phone remote's port plus one, so the two never fight over it.
+        """
+        self.stop_osc_listen()
+        wanted = int(self.show_model.remote_port) + 1 if port is None else int(port)
+        try:
+            self._osc_server = osc.OscServer(wanted, self._osc_in.put)
+        except OSError as exc:
+            QMessageBox.warning(self, "OSC", f"Could not listen on port {wanted}:\n{exc}")
+            self._osc_server = None
+            return
+        self.statusBar().showMessage(f"Listening for OSC on port {wanted}", 4000)
+
+    def stop_osc_listen(self) -> None:
+        if self._osc_server is not None:
+            self._osc_server.close()
+        self._osc_server = None
 
     def stop_midi(self) -> None:
         if self._midi is not None:
