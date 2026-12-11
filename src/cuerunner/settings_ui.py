@@ -33,6 +33,9 @@ from PySide6.QtWidgets import (
 from cuerunner import video_out
 from cuerunner.controls_ui import ControlsPage
 from cuerunner import audition as audition_model
+from cuerunner.osc_dict import OscAccess as _OscAccess
+
+OSC_DEFAULT_PORT = _OscAccess().port
 from cuerunner.console_ui import FAMILIES
 from cuerunner import theme
 from cuerunner.model import Show
@@ -133,6 +136,11 @@ def apply_settings(show: Show, values: dict) -> None:
     controls = values.get("controls")
     if controls is not None:
         show.controls = controls
+    access = values.get("osc_access")
+    if access is not None:
+        show.osc_access.listen = bool(access["listen"])
+        show.osc_access.port = int(access["port"])
+        show.osc_access.passcode = str(access["passcode"])
     audition = values.get("audition")
     if audition is not None:
         show.audition.always = bool(audition["always"])
@@ -615,6 +623,41 @@ class SettingsDialog(QDialog):
             self.audition_rows,
         ])
 
+        # Network: who may drive the show over OSC.
+        self.osc_listen = QCheckBox("Answer OSC messages from the network")
+        self.osc_listen.setChecked(bool(show.osc_access.listen))
+        self.osc_port = QSpinBox()
+        self.osc_port.setRange(1, 65535)
+        self.osc_port.setValue(int(show.osc_access.port))
+        self.osc_port.setFixedWidth(140)
+        self.osc_passcode = QLineEdit(show.osc_access.passcode)
+        self.osc_passcode.setFixedWidth(200)
+        self.osc_passcode.setPlaceholderText("none")
+        network_rows = [
+            _row("OSC access", self.osc_listen,
+                 "Off until you turn it on, so nothing on the network can start a cue "
+                 "by accident."),
+            _row("OSC port", self.osc_port,
+                 f"Takes effect the next time the listener starts. {OSC_DEFAULT_PORT} is "
+                 "the usual one, so a desk already set up for QLab works unchanged."),
+            _row("OSC passcode", self.osc_passcode,
+                 "Sent as the first argument of a message. Panic and Stop are let "
+                 "through without it: an emergency is the wrong moment for a typo."),
+        ]
+        if "osc_dictionary" in actions:
+            dictionary = QPushButton("OSC Dictionary\u2026")
+            dictionary.setObjectName("pageButton")
+            dictionary.clicked.connect(actions["osc_dictionary"])
+            network_rows.append(_row("Dictionary", dictionary,
+                                     "Every message this show answers to."))
+        if "start_osc" in actions:
+            listen_now = QPushButton("Start Listening")
+            listen_now.setObjectName("pageButton")
+            listen_now.clicked.connect(actions["start_osc"])
+            network_rows.append(_row("Listener", listen_now,
+                                     "Start it now, without closing Settings."))
+        network = _page("Network", network_rows)
+
         # Controls: the keyboard, MIDI and OSC messages that drive the show.
         self.controls = ControlsPage(
             show.controls, self,
@@ -627,6 +670,7 @@ class SettingsDialog(QDialog):
             ("General", general),
             ("Controls", self.controls),
             ("Audition", audition_page),
+            ("Network", network),
             ("Audio", audio),
             ("Video", video),
             ("Venue Radio", radio),
@@ -691,6 +735,9 @@ class SettingsDialog(QDialog):
             "video_routes": self.routes.values(),
             "video_inputs": self.inputs.values(),
             "controls": self.controls.values(),
+            "osc_access": {"listen": self.osc_listen.isChecked(),
+                           "port": self.osc_port.value(),
+                           "passcode": self.osc_passcode.text().strip()},
             "audition": dict(self.audition_rows.values(),
                              always=self.always_audition.isChecked()),
         }

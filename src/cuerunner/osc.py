@@ -97,11 +97,61 @@ def decode_address(packet: bytes) -> str | None:
     return address or None
 
 
+def _pad(size: int) -> int:
+    """OSC pads every part out to a multiple of four bytes."""
+    return (size + 3) // 4 * 4
+
+
+def decode_message(packet: bytes) -> tuple[str, list] | None:
+    """The address and arguments out of an incoming OSC packet.
+
+    A desk sends a passcode or a level as an argument, so the arguments matter as much as
+    the address. Types that are not understood are skipped rather than failing the whole
+    message, because the part that is understood is usually the part that matters.
+    """
+    address = decode_address(packet)
+    if address is None:
+        return None
+    if packet[:8] == b"#bundle\x00":
+        body = packet[16:]
+        return decode_message(body[4:]) if len(body) >= 4 else (address, [])
+    end = packet.find(b"\x00")
+    if end < 0:
+        return (address, [])
+    at = _pad(end + 1)
+    tags = b""
+    if packet[at:at + 1] == b",":
+        stop = packet.find(b"\x00", at)
+        if stop < 0:
+            return (address, [])
+        tags = packet[at + 1:stop]
+        at = _pad(stop + 1)
+    args: list = []
+    for tag in tags.decode("ascii", "replace"):
+        if tag in ("i", "f") and at + 4 <= len(packet):
+            chunk = packet[at:at + 4]
+            args.append(struct.unpack(">i" if tag == "i" else ">f", chunk)[0])
+            at += 4
+        elif tag == "s":
+            stop = packet.find(b"\x00", at)
+            if stop < 0:
+                break
+            args.append(packet[at:stop].decode("utf-8", "replace"))
+            at = _pad(stop + 1)
+        elif tag == "T":
+            args.append(True)
+        elif tag == "F":
+            args.append(False)
+        else:
+            break  # a type we do not read; the rest cannot be found without its length
+    return (address, args)
+
+
 class OscServer:
     """Listens for OSC on a UDP port and hands each address to a callback.
 
-    The callback runs on the listening thread, so it should only put the address on a
-    queue; the window drains it on its own thread.
+    The callback is handed the address and its arguments. It runs on the listening
+    thread, so it should only put them on a queue; the window drains it on its own thread.
     """
 
     def __init__(self, port: int, on_message) -> None:
@@ -125,10 +175,10 @@ class OscServer:
                 continue
             except OSError:
                 return
-            address = decode_address(packet)
-            if address:
+            found = decode_message(packet)
+            if found:
                 try:
-                    self._on_message(address)
+                    self._on_message(found[0], found[1])
                 except Exception:
                     pass  # a bad message never stops the listener
 

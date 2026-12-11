@@ -388,6 +388,15 @@ def test_an_osc_address_typed_in_is_kept(app, page):
     assert page.values().osc_for("reset_all") == "/desk/reset"
 
 
+def test_nothing_comes_in_over_osc_until_access_is_turned_on(app, window):
+    """A network full of other people's consoles should not be able to start a show."""
+    window.show_model.controls.set_osc("panic_all", "/desk/panic")
+    assert window.show_model.osc_access.listen is False
+    with mock.patch.object(type(window), "panic") as panicked:
+        window._on_osc_message("/desk/panic")
+    assert not panicked.called
+
+
 def test_a_captured_osc_message_fills_its_row_in(app, page):
     page.osc.show_captured("panic_all", "/desk/panic")
     assert page.values().osc_for("panic_all") == "/desk/panic"
@@ -491,6 +500,7 @@ def test_a_midi_message_it_does_not_know_runs_nothing(app, window):
 
 
 def test_an_osc_message_runs_its_command(app, window):
+    window.show_model.osc_access.listen = True
     window.show_model.controls.set_osc("panic_all", "/desk/panic")
     with mock.patch.object(type(window), "panic") as panicked:
         window._on_osc_message("/desk/panic")

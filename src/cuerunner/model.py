@@ -10,6 +10,7 @@ from dataclasses import asdict, dataclass, field
 
 from cuerunner.audition import Audition
 from cuerunner.controls import Controls
+from cuerunner.osc_dict import OscAccess
 from pathlib import Path
 
 FORMAT_VERSION = 3
@@ -51,6 +52,7 @@ class Cue:
     font_size: int = 96  # text cues: point size on the display
     parent: str = ""  # the number of the group cue this cue belongs to
     protocol: str = "artnet"  # light cues: "artnet" or "sacn"; network cues: "udp" or "tcp"
+    target_type: str = "cue"  # fade and control cues: what target names - "cue", "list" or "output"
     group_mode: str = "timeline"  # see GROUP_MODES; "all" from older shows means "timeline"
     universe: int = 0  # light cues: the Art-Net universe
     opacity: float = 1.0  # video cues: 0 to 1, applied to the output window while the cue plays
@@ -355,6 +357,7 @@ class Show:
     midi_map: dict[str, str] = field(default_factory=lambda: dict(DEFAULT_MIDI_MAP))
     controls: Controls = field(default_factory=Controls)  # keyboard, workspace MIDI and OSC
     audition: Audition = field(default_factory=Audition)  # what an audition does to each output
+    osc_access: OscAccess = field(default_factory=OscAccess)  # who may drive the show over OSC
     panic_duration: float = 1.0  # seconds that Panic takes to fade everything out
     duck_level: float = DEFAULT_DUCK_LEVEL  # music level while the talkback mic is open, 0 to 1
     remote_port: int = DEFAULT_REMOTE_PORT
@@ -434,6 +437,7 @@ class Show:
             "midi_map": dict(self.midi_map),
             "controls": self.controls.to_dict(),
             "audition": self.audition.to_dict(),
+            "osc_access": self.osc_access.to_dict(),
             "panic_duration": self.panic_duration,
             "duck_level": self.duck_level,
             "remote_port": self.remote_port,
@@ -504,6 +508,7 @@ class Show:
             midi_map=dict(midi_map),
             controls=Controls.from_dict(data.get("controls")),
             audition=Audition.from_dict(data.get("audition")),
+            osc_access=OscAccess.from_dict(data.get("osc_access")),
             duck_level=duck_level,
             remote_port=int(data.get("remote_port", DEFAULT_REMOTE_PORT)),
             spotify_client_id=str(data.get("spotify_client_id", "")),
