@@ -31,6 +31,7 @@ from PySide6.QtWidgets import (
 )
 
 from cuerunner import video_out
+from cuerunner.controls_ui import ControlsPage
 from cuerunner.console_ui import FAMILIES
 from cuerunner import theme
 from cuerunner.model import Show
@@ -128,6 +129,9 @@ def apply_settings(show: Show, values: dict) -> None:
     show.video_default_output = str(values.get("video_default_output", show.video_default_output))
     show.video_routes = list(values.get("video_routes", show.video_routes))
     show.video_inputs = list(values.get("video_inputs", show.video_inputs))
+    controls = values.get("controls")
+    if controls is not None:
+        show.controls = controls
 
 
 def _rule() -> QFrame:
@@ -525,8 +529,17 @@ class SettingsDialog(QDialog):
         # MIDI
         midi = _page("MIDI", _button_column(actions, MIDI_ACTIONS))
 
+        # Controls: the keyboard, MIDI and OSC messages that drive the show.
+        self.controls = ControlsPage(
+            show.controls, self,
+            capture_midi=actions.get("capture_midi"),
+            capture_osc=actions.get("capture_osc"),
+            actions=actions,
+        )
+
         pages = [
             ("General", general),
+            ("Controls", self.controls),
             ("Audio", audio),
             ("Video", video),
             ("Venue Radio", radio),
@@ -572,6 +585,13 @@ class SettingsDialog(QDialog):
         root.addLayout(body, 1)
         root.addWidget(footer)
 
+    def show_page(self, name: str) -> None:
+        """Open on a named page, for a menu item that points straight at one."""
+        for row in range(self.sidebar.count()):
+            if self.sidebar.item(row).text() == name:
+                self.sidebar.setCurrentRow(row)
+                return
+
     def values(self) -> dict:
         return {
             "remote_port": self.remote_port.value(),
@@ -583,4 +603,5 @@ class SettingsDialog(QDialog):
             "video_default_output": self.video_default.currentData() or "",
             "video_routes": self.routes.values(),
             "video_inputs": self.inputs.values(),
+            "controls": self.controls.values(),
         }
