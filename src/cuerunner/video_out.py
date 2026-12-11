@@ -99,6 +99,30 @@ def _find_camera(name: str):
     return None
 
 
+AUDITION_SIZE = (640, 360)
+
+
+def _audition_window(widget, screen, title: str) -> None:
+    """Dress the same window up as an audition monitor instead of a stage.
+
+    An ordinary window with a title bar, off to one side, so the operator can watch a
+    cue while the audience sees nothing. Deliberately the opposite of a stage window:
+    framed, movable, and not on top of everything.
+    """
+    unwanted = (Qt.WindowType.FramelessWindowHint | Qt.WindowType.WindowStaysOnTopHint
+                | Qt.WindowType.WindowDoesNotAcceptFocus)
+    if widget.windowFlags() & unwanted:
+        widget.setWindowFlags(widget.windowFlags() & ~unwanted)
+    widget.setAttribute(Qt.WidgetAttribute.WA_ShowWithoutActivating, False)
+    widget.setWindowTitle(title)
+    if widget.size().width() < 100 or widget.size().height() < 100:
+        widget.resize(*AUDITION_SIZE)
+    area = screen.availableGeometry()
+    widget.move(area.left() + 40, area.top() + 40)
+    widget.show()
+    widget.raise_()
+
+
 def _stage_window(widget, screen) -> None:
     """Dress a window up as a video output: frameless, full screen, above the app.
 
@@ -166,12 +190,23 @@ class _Output:
             if self.text_window.isVisible():
                 self.text_window.close()
 
-    def show_on_screen(self, fit: str) -> None:
+    auditioning = False
+
+    def show_on_screen(self, fit: str, audition: str = "") -> None:
+        """Put the window up: over the whole display, or as an audition monitor.
+
+        An audition always keeps the picture's shape, because the point of watching it
+        is to see what it looks like.
+        """
         self.widget.setAspectRatioMode(
-            Qt.AspectRatioMode.KeepAspectRatio if fit == "fit"
+            Qt.AspectRatioMode.KeepAspectRatio if (fit == "fit" or audition)
             else Qt.AspectRatioMode.IgnoreAspectRatio
         )
-        _stage_window(self.widget, self.screen)
+        self.auditioning = bool(audition)
+        if audition:
+            _audition_window(self.widget, self.screen, audition)
+        else:
+            _stage_window(self.widget, self.screen)
 
     def take_sink(self, who: str) -> None:
         """Give the widget to the player or to the camera, never to both at once."""
@@ -249,7 +284,7 @@ class VideoOutputs(QObject):
         super().__init__(parent)
         self._outputs: dict[int, _Output] = {}
 
-    def _output_for(self, output: str, routes: list[dict]) -> _Output:
+    def _output_for(self, output: str, routes: list[dict], audition: str = "") -> _Output:
         index, fit = resolve_output(output, routes)
         screens = QGuiApplication.screens()
         if index is None or not 0 <= index < len(screens):
@@ -258,8 +293,23 @@ class VideoOutputs(QObject):
         if out is None:
             out = _Output(screens[index])
             self._outputs[index] = out
-        out.show_on_screen(fit)
+        out.show_on_screen(fit, audition)
         return out
+
+    def open_audition_windows(self, routes: list[dict] | None = None) -> int:
+        """Put up an audition monitor for every display the show uses, empty for now.
+
+        QLab opens one by itself when a cue needs it; this is for checking where they
+        land before a show rather than during one.
+        """
+        screens = QGuiApplication.screens()
+        for index in range(len(screens)):
+            out = self._outputs.get(index)
+            if out is None:
+                out = _Output(screens[index])
+                self._outputs[index] = out
+            out.show_on_screen("fit", f"Audition \u2014 {screens[index].name()}")
+        return len(screens)
 
     def set_opacity(self, output: str, opacity: float, routes: list[dict] | None = None) -> None:
         """Fade the output window itself: 1 is solid, 0 is invisible. Values outside 0 to 1 are clamped."""
@@ -268,13 +318,13 @@ class VideoOutputs(QObject):
 
     def play(self, output: str, path: str, routes: list[dict] | None = None, number: str = "",
              start: float = 0.0, end: float = 0.0, volume: float = 1.0,
-             rate: float = 1.0, loops: int = 1) -> None:
+             rate: float = 1.0, loops: int = 1, audition: str = "") -> None:
         """Play a video, honouring the cue's start and end, level, rate and play count.
 
         These all used to be ignored, so a video cue played the whole file at full level
         however the inspector was set.
         """
-        out = self._output_for(output, routes or [])
+        out = self._output_for(output, routes or [], audition)
         out.stop_camera()
         out.hide_text()
         out.take_sink("video")  # the player draws into the widget, not the camera session
@@ -288,11 +338,12 @@ class VideoOutputs(QObject):
             out.player.setPosition(int(start * 1000))
         out.player.play()
 
-    def show_camera(self, output: str, camera_name: str, routes: list[dict] | None = None) -> None:
+    def show_camera(self, output: str, camera_name: str, routes: list[dict] | None = None,
+                    audition: str = "") -> None:
         device = _find_camera(camera_name)
         if device is None:
             raise RuntimeError(f"The camera \"{camera_name}\" is not connected.")
-        out = self._output_for(output, routes or [])
+        out = self._output_for(output, routes or [], audition)
         out.player.stop()
         out.hide_text()
         out.take_sink("camera")  # now the camera draws into the widget instead
@@ -315,8 +366,9 @@ class VideoOutputs(QObject):
             if out.cue_number == number:
                 out.audio.setVolume(min(1.0, max(0.0, volume)))
 
-    def show_text(self, output: str, text: str, size: int, routes: list[dict] | None = None) -> None:
-        out = self._output_for(output, routes or [])
+    def show_text(self, output: str, text: str, size: int, routes: list[dict] | None = None,
+                  audition: str = "") -> None:
+        out = self._output_for(output, routes or [], audition)
         out.player.stop()
         out.stop_camera()
         out.show_text(text, size)
