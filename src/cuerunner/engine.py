@@ -8,7 +8,7 @@ from __future__ import annotations
 
 import threading
 from collections import deque
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any
 
@@ -193,6 +193,10 @@ class Voice:
     bed: bool = False  # bed voices are lowered while ducking is active
     gain: float = 1.0
     tag: Any = None  # for the UI, e.g. the Cue this voice is playing
+    # Where this voice goes, as a cue route: route[i] is the 1-based outputs clip channel
+    # i feeds. Empty means the cue's own route. An audition sets this so that moving a
+    # fader rebuilds the matrix from where the voice is actually going, not from the cue.
+    route: list = field(default_factory=list)
     position: float = 0.0  # in frames; fractional once the rate is not 1.0
     env: float = 1.0
     done: bool = False

@@ -61,6 +61,7 @@ from PySide6.QtWidgets import (
     QWidget,
 )
 
+from cuerunner import audition as audition_model
 from cuerunner import controls as controls_model
 from cuerunner import allenheath, artnet, console_ui, fx, vst, launcher, midi, mtc, netsend, osc, sacn, settings_ui, spotify, spotify_ui, updater, video_out, waveform
 from cuerunner.devices import DeviceInfo, label as devices_label
@@ -216,6 +217,10 @@ QPushButton#bigGo {
 }
 QPushButton#bigGo:hover { background: #26b85c; }
 QPushButton#bigGo:pressed { background: #18833f; }
+/* Amber while every GO is an audition, so nobody mistakes it for a live GO. */
+QPushButton#bigGo[mode="audition"] { background: #c8922f; color: #1a1205; }
+QPushButton#bigGo[mode="audition"]:hover { background: #d9a140; }
+QPushButton#bigGo[mode="audition"]:pressed { background: #a87722; }
 QPushButton#bigGo:disabled { background: #1b2a20; color: #4a5a50; }
 QLabel#standby {
     background: #1d1d22; color: #eceef2; border: none; border-radius: 8px;
@@ -321,11 +326,11 @@ COLOURS = [
 # light, then the control and timing ones, then the two that hold a show together.
 # (kind, what it is called, what makes one)
 CUE_BAR = [
-    ("audio", "Audio", "add_audio_cue"),
+    ("audio", "Audio", None),
     ("mic", "Mic", None),
-    ("spotify", "Spotify", "add_spotify_cue"),
-    ("video", "Video", "add_video_cue"),
-    ("camera", "Camera", "add_camera_cue"),
+    ("spotify", "Spotify", None),
+    ("video", "Video", None),
+    ("camera", "Camera", None),
     ("text", "Text", None),
     ("light", "Light", None),
     ("fade", "Fade", None),
@@ -334,7 +339,7 @@ CUE_BAR = [
     ("midifile", "MIDI File", None),
     ("osc", "OSC", None),
     ("network", "Network", None),
-    ("console", "Console", "add_console_cue"),
+    ("console", "Console", None),
     ("program", "Program", None),
     ("timecode", "Timecode", None),
     ("wait", "Wait", None),
@@ -361,6 +366,13 @@ SPECIAL_KINDS = {
     "wait": "Wait",
     "group": "Group",
     "memo": "Memo",
+    # The five that used to open a window of their own when they were added. They are
+    # plain cues like the rest now: added empty, filled in from the inspector.
+    "audio": "Audio",
+    "video": "Video",
+    "camera": "Camera",
+    "spotify": "Spotify",
+    "console": "Console",
 }
 THEN_LABELS = {"none": "", "follow": "Follow", "continue": "Continue"}
 
@@ -1865,6 +1877,12 @@ class MainWindow(QMainWindow):
         midi.addAction("Stop Input", self.stop_midi)
         midi.addSeparator()
         midi.addAction("Mapping...", self.edit_midi_mapping)
+        self.always_audition_action = control_menu.addAction(
+            "Always Audition", self.toggle_always_audition)
+        self.always_audition_action.setCheckable(True)
+        self.always_audition_action.setShortcut(QKeySequence("Ctrl+Shift+A"))
+        control_menu.addAction("Open Audition Windows", self.open_audition_windows)
+        control_menu.addSeparator()
         osc_menu = control_menu.addMenu("OSC")
         osc_menu.addAction("Listen for OSC", self.start_osc_listen)
         osc_menu.addAction("Stop Listening", self.stop_osc_listen)
@@ -2859,29 +2877,64 @@ class MainWindow(QMainWindow):
 
     # --- the commands the workspace controls can run --------------------
     def preview_selected(self) -> None:
-        """Start the selected cue where it stands, without using up a GO.
+        """Start the selected cue where it stands, without using up a GO."""
+        self._preview()
 
-        The playhead goes back where it was afterwards, so GO still carries on from the
-        cue that was standing by.
+    def _preview(self, audition: bool | None = None) -> None:
+        """Play the selected cue on its own and put the playhead back where it was.
+
+        A preview never passes the GO on, so the rest of the sequence stays where it is.
         """
         row = self._selected_row()
         if row < 0:
             return
         standing = self._playhead_row()
-        self.go_row(row)
-        if standing >= 0 and standing < len(self.show_model.cues):
+        self.go_row(row, audition=audition)
+        if 0 <= standing < len(self.show_model.cues):
             self.table.selectRow(standing)
 
     def audition_go(self) -> None:
-        """GO on the audition output.
-
-        There is no separate audition output yet, so this plays normally. The key is
-        here so that a desk or a keyboard set up for it keeps working when there is.
-        """
-        self.go()
+        """GO, but to the audition outputs: the operator hears it, the house does not."""
+        row = self._playhead_row()
+        if row >= 0:
+            self.go_row(row, audition=True)
 
     def audition_preview(self) -> None:
-        self.preview_selected()
+        """Audition the selected cue on its own, leaving the playhead where it is."""
+        self._preview(audition=True)
+
+    def _audition_title(self, cue, audition: bool) -> str:
+        """The title for an audition monitor window, or "" to use the stage as normal."""
+        if not audition:
+            return ""
+        if self.show_model.audition.mode_for_cue(cue.kind) != audition_model.WINDOW:
+            return ""
+        return f"Audition \u2014 {cue.number}  {cue.name}".rstrip()
+
+    def toggle_always_audition(self) -> None:
+        """Turn every GO into an Audition GO, QLab 4 style."""
+        self.show_model.audition.always = not self.show_model.audition.always
+        self._refresh_go_button()
+        self.statusBar().showMessage(
+            "Always audition is on: GO auditions" if self.show_model.audition.always
+            else "Always audition is off", 4000)
+
+    def _refresh_go_button(self) -> None:
+        """The big button says what it will do, because that is the one thing that matters."""
+        if not hasattr(self, "go_button"):
+            return
+        auditioning = bool(self.show_model.audition.always)
+        self.go_button.setText("AUDITION" if auditioning else "GO")
+        self.go_button.setProperty("mode", "audition" if auditioning else "")
+        self.go_button.style().unpolish(self.go_button)
+        self.go_button.style().polish(self.go_button)
+        if hasattr(self, "always_audition_action"):
+            self.always_audition_action.setChecked(auditioning)
+
+    def open_audition_windows(self) -> None:
+        count = self._video.open_audition_windows(self.show_model.video_routes)
+        if not count:
+            QMessageBox.information(self, "Audition", "No displays were found.")
 
     def panic_all(self) -> None:
         self.panic()
@@ -3631,14 +3684,51 @@ class MainWindow(QMainWindow):
         self._refresh_table()
 
     def add_special_cue(self, kind: str) -> None:
+        """Add an empty cue of this kind and select it, the way QLab's toolbox does.
+
+        No window opens. The cue appears in the list with nothing set, and the inspector
+        underneath is where it gets filled in - which is what Tony asked for, and what
+        makes adding six cues in a row bearable.
+        """
         if kind == "group" and self.showing_cart():
             QMessageBox.information(self, "Cue carts", "A cart cannot hold group cues.")
             return
         self._remember("Add Cue")
-        cue = Cue(number=self.show_model.next_number(), name=SPECIAL_KINDS[kind], kind=kind)
-        self.show_model.cues.append(cue)
+        cue = Cue(number=self.show_model.next_number(),
+                  name=SPECIAL_KINDS.get(kind, kind.title()), kind=kind)
+        self._apply_cue_defaults(cue)
+        row = self._insert_cue(cue)
         self._refresh_table()
-        self.edit_row(len(self.show_model.cues) - 1)
+        self._select_new(row)
+
+    def _apply_cue_defaults(self, cue: Cue) -> None:
+        """The few things a new cue needs so it is usable the moment it appears."""
+        if cue.kind in ("video", "camera", "text") and QGuiApplication.screens():
+            cue.video_output = self.show_model.video_default_output
+        if cue.kind == "camera":
+            inputs = [str(p.get("name", "")) for p in self.show_model.video_inputs]
+            if inputs:
+                cue.video_input = inputs[0]
+                cue.name = inputs[0]
+
+    def _insert_cue(self, cue: Cue) -> int:
+        """Put a new cue after the selected one, as QLab does, not always at the bottom."""
+        cues = self.show_model.cues
+        row = self._selected_row()
+        if 0 <= row < len(cues):
+            cues.insert(row + 1, cue)
+            return row + 1
+        cues.append(cue)
+        return len(cues) - 1
+
+    def _select_new(self, row: int) -> None:
+        """Select the new cue and put the cursor in its name, ready to be typed over."""
+        if self.showing_cart():
+            return
+        self.table.selectRow(row)
+        if self._editing:
+            self.insp_name.setFocus(Qt.FocusReason.OtherFocusReason)
+            self.insp_name.selectAll()
 
     def _after(self, ms: int, callback) -> None:
         timer = QTimer(self)
@@ -4012,13 +4102,15 @@ class MainWindow(QMainWindow):
         self._apply_output_gains(voice, cue, clip)
 
     def _apply_output_gains(self, voice: Voice, cue: Cue, clip) -> None:
-        """Rebuild the voice's routing matrix from the cue's route and its output faders.
+        """Rebuild the voice's routing matrix from where it goes and its output faders.
 
         Built from the route each time rather than scaled in place, so moving a fader twice
-        does not multiply the first move in again.
+        does not multiply the first move in again. The route is the voice's own, which is
+        the cue's unless it is being auditioned: without that, touching a fader during an
+        audition would put the cue back into the house.
         """
         outs = voice.matrix.shape[1]
-        base = route_matrix(cue.route, clip.channels, outs)
+        base = route_matrix(voice.route or cue.route, clip.channels, outs)
         voice.matrix = base * output_gains(cue.output_levels, cue.output_mutes,
                                            cue.output_solos, outs)[None, :]
 
@@ -4225,12 +4317,19 @@ class MainWindow(QMainWindow):
         if row >= 0:
             self.go_row(row)
 
-    def go_row(self, row: int, _pre_done: bool = False) -> None:
+    def go_row(self, row: int, _pre_done: bool = False, audition: bool | None = None) -> None:
         """Start the cue in this row with its fade-in and move the playhead down.
 
         Cues layer: starting one leaves whatever is already playing alone, as QLab does.
         A cue that should clear the others sets "Fade & stop other cues" on its Triggers tab.
+
+        audition travels with the GO rather than sitting on the window, so a pre-wait or a
+        run of auto-continue cues stays an audition all the way through. None means "as the
+        workspace is set", which is how a plain GO asks.
         """
+        if audition is None:
+            audition = bool(self.show_model.audition.always)
+        self._auditioning = audition
         if not self.show_model.cues[row].armed:
             # A disarmed cue never fires. "Skip if disarmed" sends GO on to the next cue;
             # without it the GO is used up here and the playhead simply moves on.
@@ -4245,7 +4344,14 @@ class MainWindow(QMainWindow):
         if not _pre_done and self._second_trigger(cue):
             return
         if cue.pre_wait_ms > 0 and not _pre_done:
-            self._after(cue.pre_wait_ms, lambda: self.go_row(row, _pre_done=True))
+            self._after(cue.pre_wait_ms,
+                        lambda: self.go_row(row, _pre_done=True, audition=audition))
+            return
+        if audition and not self.show_model.audition.plays(cue.kind):
+            # Its one kind of output is switched off for auditions, so there is nothing to
+            # make. It still takes its post-wait and still passes the GO on, so a sequence
+            # auditions at the speed it will run at.
+            self._finish(row)
             return
         if cue.kind == "spotify":
             self._play_spotify_cue(cue)
@@ -4266,6 +4372,7 @@ class MainWindow(QMainWindow):
                         volume=max(0.0, cue.volume) * fx.db_to_gain(cue.trim_db),
                         rate=cue.rate or 1.0,
                         loops=0 if cue.loop else max(1, cue.play_count),
+                        audition=self._audition_title(cue, audition),
                     )
                     self._video.set_opacity(cue.video_output, cue.opacity, self.show_model.video_routes)
                 except Exception as exc:
@@ -4274,7 +4381,9 @@ class MainWindow(QMainWindow):
             return
         if cue.kind == "camera":
             try:
-                self._video.show_camera(cue.video_output, self._camera_for(cue), self.show_model.video_routes)
+                self._video.show_camera(cue.video_output, self._camera_for(cue),
+                                        self.show_model.video_routes,
+                                        audition=self._audition_title(cue, audition))
             except Exception as exc:
                 self._cue_problem("Cannot play cue", f"{cue.name}\n\n{exc}")
             self.table.selectRow(min(row + 1, len(cues) - 1))
@@ -4381,25 +4490,41 @@ class MainWindow(QMainWindow):
             except Exception as exc:
                 self._cue_problem("Cannot play cue", f"{cue.name}\n\n{exc}")
                 return
+            to_audition = (audition and self.show_model.audition.mode_for_cue(cue.kind)
+                           == audition_model.OUTPUTS)
             ready = next((v for v in self._cue_voices if v.tag is cue and v.preloaded and not v.done), None)
+            if ready is not None and to_audition:
+                # A cue is preloaded routed to the house. Playing that voice for an
+                # audition would put it through the main speakers, which is the one
+                # thing an audition must never do, so it is dropped and built again.
+                ready.done = True
+                ready = None
             if ready is not None:
                 ready.paused = False
                 ready.preloaded = False
                 self._playing_cue = cue
                 if cue.then == "continue" and row + 1 < len(cues):
-                    self.go_row(row + 1)
+                    self.go_row(row + 1, audition=audition)
                 self.table.selectRow(min(row + 1, len(cues) - 1))
                 return
+            route = cue.route
+            if to_audition:
+                # Every channel of the file into each audition output, so a stereo track
+                # lands in both sides of a pair of headphones rather than half of it.
+                route = [list(self.show_model.audition.outputs)] * max(1, clip.channels)
             voice = Voice(
                 clip=clip,
-                matrix=route_matrix(cue.route, clip.channels, self.mixer.cue_outputs),
+                matrix=route_matrix(route, clip.channels, self.mixer.cue_outputs),
                 loop=cue.loop,
                 loop_start=self._loop_frames(cue)[0],
                 loop_end=self._loop_frames(cue)[1],
                 bed=True,
                 tag=cue,
+                route=route if to_audition else [],
             )
             self._apply_levels(voice, cue, clip)
+            if to_audition:
+                voice.gain = voice.gain * fx.db_to_gain(self.show_model.audition.level_db)
             self._start_options(cue)
             if cue.fade_in > 0:
                 voice.env = 0.0
@@ -4408,7 +4533,7 @@ class MainWindow(QMainWindow):
             self._cue_voices.append(voice)
             self._playing_cue = cue
             if cue.then == "continue" and row + 1 < len(cues):
-                self.go_row(row + 1)
+                self.go_row(row + 1, audition=audition)
         if not self.showing_cart():
             self.table.selectRow(min(row + 1, len(cues) - 1))
 
@@ -4851,6 +4976,7 @@ class MainWindow(QMainWindow):
             "radio_settings": self.radio_settings,
             "radio_routing": self.radio_routing,
             "midi_mapping": self.edit_midi_mapping,
+            "open_audition_windows": self.open_audition_windows,
             "capture_midi": self._capture_next_midi,
             "capture_osc": self._capture_next_osc,
         }
@@ -4865,6 +4991,7 @@ class MainWindow(QMainWindow):
             # The shortcuts live on the window, so changing them in Settings means
             # building them again.
             self._build_playback_keys()
+            self._refresh_go_button()
 
     # --- workspace controls: MIDI and OSC in --------------------------
     def _on_midi_message(self, message) -> None:

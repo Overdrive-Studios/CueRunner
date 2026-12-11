@@ -11,7 +11,7 @@ from collections.abc import Callable
 
 from PySide6.QtCore import Qt
 from PySide6.QtWidgets import (
-    QComboBox,
+    QCheckBox, QComboBox,
     QDialog,
     QFrame,
     QHBoxLayout,
@@ -32,6 +32,7 @@ from PySide6.QtWidgets import (
 
 from cuerunner import video_out
 from cuerunner.controls_ui import ControlsPage
+from cuerunner import audition as audition_model
 from cuerunner.console_ui import FAMILIES
 from cuerunner import theme
 from cuerunner.model import Show
@@ -132,6 +133,13 @@ def apply_settings(show: Show, values: dict) -> None:
     controls = values.get("controls")
     if controls is not None:
         show.controls = controls
+    audition = values.get("audition")
+    if audition is not None:
+        show.audition.always = bool(audition["always"])
+        for name, mode in audition["modes"].items():
+            show.audition.set_mode(name, mode)
+        show.audition.outputs = audition["outputs"] or [1, 2]
+        show.audition.level_db = max(-60.0, min(12.0, float(audition["level_db"])))
 
 
 def _rule() -> QFrame:
@@ -437,6 +445,73 @@ def _table(headers: list[str], devices: list[tuple[str, str, str]]) -> QWidget:
     return table
 
 
+
+class _AuditionRows(QWidget):
+    """One row per kind of output: what it does while a cue is being auditioned."""
+
+    def __init__(self, settings, on_open_windows=None) -> None:
+        super().__init__()
+        self.settings = settings
+        self.choices: dict[str, QComboBox] = {}
+        layout = QVBoxLayout(self)
+        layout.setContentsMargins(0, 0, 0, 0)
+        layout.setSpacing(0)
+        for name, label, modes in audition_model.OUTPUT_TYPES:
+            combo = QComboBox()
+            combo.setFixedWidth(220)
+            for mode in modes:
+                combo.addItem(audition_model.MODE_LABELS[mode], mode)
+            combo.setCurrentIndex(max(0, combo.findData(settings.mode_for(name))))
+            self.choices[name] = combo
+            layout.addWidget(_row(label, combo, _AUDITION_NOTES.get(name, "")))
+            layout.addWidget(_rule())
+
+        self.outputs = QLineEdit(audition_model.format_outputs(settings.outputs))
+        self.outputs.setFixedWidth(220)
+        self.outputs.setPlaceholderText("7, 8")
+        layout.addWidget(_row(
+            "Audition outputs", self.outputs,
+            "Which outputs an audition plays out of, by number, when a row above is set "
+            "to alternate outputs. A pair of headphones or a cue wedge."))
+        layout.addWidget(_rule())
+
+        self.level = QDoubleSpinBox()
+        self.level.setRange(-60.0, 12.0)
+        self.level.setDecimals(1)
+        self.level.setSingleStep(1.0)
+        self.level.setSuffix(" dB")
+        self.level.setValue(float(settings.level_db))
+        self.level.setFixedWidth(220)
+        layout.addWidget(_row("Audition level", self.level,
+                              "How loud an audition is, relative to the cue's own level."))
+        if on_open_windows is not None:
+            layout.addWidget(_rule())
+            button = QPushButton("Open Audition Windows")
+            button.setObjectName("pageButton")
+            button.clicked.connect(on_open_windows)
+            layout.addWidget(_row(
+                "Audition windows", button,
+                "Put the monitor windows up now, to see where they land. A cue that "
+                "needs one opens it by itself."))
+
+    def values(self) -> dict:
+        return {
+            "modes": {name: combo.currentData() for name, combo in self.choices.items()},
+            "outputs": audition_model.parse_outputs(self.outputs.text()),
+            "level_db": float(self.level.value()),
+        }
+
+
+_AUDITION_NOTES = {
+    "audio": "Audio and Spotify cues.",
+    "mic": "Talkback and Mic cues.",
+    "video": "A window instead of the stage, so the audience sees nothing.",
+    "light": "Light cues send no DMX while auditioned.",
+    "midi": "MIDI and MIDI File cues.",
+    "network": "Network, OSC and console cues.",
+}
+
+
 class SettingsDialog(QDialog):
     def __init__(self, show: Show, parent=None, actions: dict | None = None) -> None:
         super().__init__(parent)
@@ -529,6 +604,17 @@ class SettingsDialog(QDialog):
         # MIDI
         midi = _page("MIDI", _button_column(actions, MIDI_ACTIONS))
 
+        # Audition: what each kind of output does while a cue is auditioned.
+        self.always_audition = QCheckBox("Turn every GO into an Audition GO")
+        self.always_audition.setChecked(bool(show.audition.always))
+        self.audition_rows = _AuditionRows(show.audition, actions.get("open_audition_windows"))
+        audition_page = _page("Audition", [
+            _row("Always audition", self.always_audition,
+                 "Previewing auditions too. Workspace MIDI, MSC and OSC controls are not "
+                 "affected: a desk means what it says."),
+            self.audition_rows,
+        ])
+
         # Controls: the keyboard, MIDI and OSC messages that drive the show.
         self.controls = ControlsPage(
             show.controls, self,
@@ -540,6 +626,7 @@ class SettingsDialog(QDialog):
         pages = [
             ("General", general),
             ("Controls", self.controls),
+            ("Audition", audition_page),
             ("Audio", audio),
             ("Video", video),
             ("Venue Radio", radio),
@@ -604,4 +691,6 @@ class SettingsDialog(QDialog):
             "video_routes": self.routes.values(),
             "video_inputs": self.inputs.values(),
             "controls": self.controls.values(),
+            "audition": dict(self.audition_rows.values(),
+                             always=self.always_audition.isChecked()),
         }

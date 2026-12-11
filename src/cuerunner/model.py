@@ -8,6 +8,7 @@ from datetime import datetime
 import dataclasses
 from dataclasses import asdict, dataclass, field
 
+from cuerunner.audition import Audition
 from cuerunner.controls import Controls
 from pathlib import Path
 
@@ -353,6 +354,7 @@ class Show:
     audio_patches: list[AudioPatch] = field(default_factory=_default_patches)
     midi_map: dict[str, str] = field(default_factory=lambda: dict(DEFAULT_MIDI_MAP))
     controls: Controls = field(default_factory=Controls)  # keyboard, workspace MIDI and OSC
+    audition: Audition = field(default_factory=Audition)  # what an audition does to each output
     panic_duration: float = 1.0  # seconds that Panic takes to fade everything out
     duck_level: float = DEFAULT_DUCK_LEVEL  # music level while the talkback mic is open, 0 to 1
     remote_port: int = DEFAULT_REMOTE_PORT
@@ -431,6 +433,7 @@ class Show:
             "audio_patches": [asdict(p) for p in self.audio_patches],
             "midi_map": dict(self.midi_map),
             "controls": self.controls.to_dict(),
+            "audition": self.audition.to_dict(),
             "panic_duration": self.panic_duration,
             "duck_level": self.duck_level,
             "remote_port": self.remote_port,
@@ -500,6 +503,7 @@ class Show:
             audio_patches=patches or _default_patches(),
             midi_map=dict(midi_map),
             controls=Controls.from_dict(data.get("controls")),
+            audition=Audition.from_dict(data.get("audition")),
             duck_level=duck_level,
             remote_port=int(data.get("remote_port", DEFAULT_REMOTE_PORT)),
             spotify_client_id=str(data.get("spotify_client_id", "")),

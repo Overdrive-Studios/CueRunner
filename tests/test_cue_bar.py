@@ -74,19 +74,54 @@ def test_no_kind_is_on_the_bar_twice():
 
 
 # --- what pressing one does -------------------------------------------
-@pytest.mark.parametrize("kind", [k for k, _, maker in CUE_BAR if maker is None])
-def test_a_plain_cue_type_is_added_by_its_button(app, window, kind):
+@pytest.mark.parametrize("kind", [k for k, _, _ in CUE_BAR])
+def test_a_button_adds_a_cue_of_its_kind(app, window, kind):
     window.cue_buttons[kind].click()
     app.processEvents()
     assert [c.kind for c in window.show_model.cues] == [kind]
 
 
-@pytest.mark.parametrize("kind,maker", [(k, m) for k, _, m in CUE_BAR if m])
-def test_a_cue_type_that_needs_more_than_a_click_calls_its_own_maker(app, window, kind, maker):
-    with mock.patch.object(MainWindow, maker) as made:
+@pytest.mark.parametrize("kind", [k for k, _, _ in CUE_BAR])
+def test_adding_a_cue_never_opens_a_window(app, window, kind):
+    """Tony: "I just want it to add like what qlab does. I don't want a separate window."
+
+    Not a file picker, not a cue editor, not a question about which input to use.
+    """
+    opened = []
+    with mock.patch.object(QtWidgets.QDialog, "exec", lambda self: opened.append(self) or 0),          mock.patch.object(QtWidgets.QFileDialog, "getOpenFileName",
+                           staticmethod(lambda *a, **k: opened.append("file") or ("", ""))),          mock.patch.object(QtWidgets.QInputDialog, "getItem",
+                           staticmethod(lambda *a, **k: opened.append("item") or ("", False))),          mock.patch.object(QtWidgets.QMessageBox, "information",
+                           staticmethod(lambda *a, **k: opened.append("box"))):
         window.cue_buttons[kind].click()
         app.processEvents()
-    assert made.called
+    assert not opened, f"adding a {kind} cue opened something"
+    assert len(window.show_model.cues) == 1
+
+
+def test_a_new_cue_is_selected_and_ready_to_be_named(app, window):
+    window.cue_buttons["memo"].click()
+    app.processEvents()
+    assert window._selected_row() == 0
+    assert window.insp_name.hasFocus(), "the cursor should be in the name, ready to type"
+
+
+def test_a_new_cue_lands_under_the_one_that_was_selected(app, window):
+    for kind in ("memo", "wait", "fade"):
+        window.cue_buttons[kind].click()
+        app.processEvents()
+    assert [c.kind for c in window.show_model.cues] == ["memo", "wait", "fade"]
+    window.table.selectRow(0)
+    window.cue_buttons["osc"].click()
+    app.processEvents()
+    assert [c.kind for c in window.show_model.cues] == ["memo", "osc", "wait", "fade"]
+
+
+def test_a_new_video_cue_already_knows_where_it_goes(app, window):
+    window.cue_buttons["video"].click()
+    app.processEvents()
+    cue = window.show_model.cues[0]
+    assert cue.kind == "video"
+    assert cue.file == "", "a new cue starts empty; the file is set in the inspector"
 
 
 def test_the_bar_still_works_from_an_empty_show(app, window):
