@@ -62,6 +62,8 @@ from PySide6.QtWidgets import (
 )
 
 from cuerunner import audition as audition_model
+from cuerunner import light_dashboard
+from cuerunner import osc_dict
 from cuerunner import controls as controls_model
 from cuerunner import allenheath, artnet, console_ui, fx, vst, launcher, midi, mtc, netsend, osc, sacn, settings_ui, spotify, spotify_ui, updater, video_out, waveform
 from cuerunner.devices import DeviceInfo, label as devices_label
@@ -132,6 +134,18 @@ CONTINUE_MODES = [("Do not continue", "none"), ("Auto-follow", "follow"), ("Auto
 # The continue modes that carry on into the next cue without a GO. A run of these is
 # one sequence, which is what the Playhead Sequence controls step over.
 AUTO_CONTINUE = ("follow", "continue")
+
+# What a Fade or Control cue can be pointed at. QLab cycles these with option-T.
+TARGET_TYPES = [
+    ("Cue", "cue"),
+    ("Cue list", "list"),
+    ("Audio output", "output"),
+]
+TARGET_HINTS = {
+    "cue": "The number of the cue to fade",
+    "list": "The name of the cue list to fade, or blank for the one on screen",
+    "output": "The output number to fade, as it is written on the patch page",
+}
 
 # What each shortcut does, for the Help > Keyboard Shortcuts window. The keys themselves
 # and their defaults live in controls.py, because a show can change every one of them in
@@ -811,6 +825,15 @@ class CueDialog(QDialog):
                 self.protocol_box.addItem(label, value)
             self.protocol_box.setCurrentIndex(max(0, self.protocol_box.findData(cue.protocol)))
             form.addRow("Protocol", self.protocol_box)
+        if kind in ("fade", "control"):
+            self.target_type_box = QComboBox()
+            for label, value in TARGET_TYPES:
+                self.target_type_box.addItem(label, value)
+            self.target_type_box.setCurrentIndex(
+                max(0, self.target_type_box.findData(cue.target_type)))
+            self.target_type_box.setToolTip(
+                "What this cue points at. Option-T cycles it from the cue list.")
+            form.addRow("Target type", self.target_type_box)
         if kind == "network":
             form.addRow("Send to", self.osc_target_edit)
             form.addRow("Message", self.osc_message_edit)
@@ -922,6 +945,8 @@ class CueDialog(QDialog):
         if cue.kind == "light":
             cue.universe = self.light_universe.value()
             cue.seconds = self.seconds_spin.value()
+        if cue.kind in ("fade", "control") and hasattr(self, "target_type_box"):
+            cue.target_type = self.target_type_box.currentData() or "cue"
         if cue.kind == "control":
             cue.action = self.action_box.currentData()
         if cue.kind == "fade":
@@ -1041,10 +1066,12 @@ class MainWindow(QMainWindow):
         self._midi_triggers: queue.Queue[tuple[str, int, int]] = queue.Queue()
         # Everything that arrives, for the workspace controls and for Capture.
         self._midi_raw: queue.Queue = queue.Queue()
-        self._osc_in: queue.Queue[str] = queue.Queue()
+        self._osc_in: queue.Queue = queue.Queue()
         self._osc_server = None
         self._capture_midi_to = None
         self._capture_osc_to = None
+        self._light = light_dashboard.LightState()
+        self._light_window = None
         self._wall_clock_fired: dict[str, str] = {}  # cue number -> the day it last fired
         self._ducking: Cue | None = None  # the cue currently ducking the others
         self._tc_listen: mtc.TimecodeInput | None = None  # incoming MIDI Timecode
@@ -1750,7 +1777,9 @@ class MainWindow(QMainWindow):
         if cue.kind == "target":
             return f"Cue {cue.target} now targets {cue.new_target or 'nothing'}"
         if cue.kind == "fade":
-            return f"Fade cue {cue.target} to {round(cue.level * 100)}% over {cue.seconds:g} s"
+            what = {"list": f"cue list {cue.target or 'on screen'}",
+                    "output": f"output {cue.target}"}.get(cue.target_type, f"cue {cue.target}")
+            return f"Fade {what} to {round(cue.level * 100)}% over {cue.seconds:g} s"
         if cue.kind == "wait":
             return f"Wait {cue.duration_ms / 1000:g} s"
         if cue.kind == "osc":
@@ -1885,11 +1914,14 @@ class MainWindow(QMainWindow):
         self.always_audition_action.setCheckable(True)
         self.always_audition_action.setShortcut(QKeySequence("Ctrl+Shift+A"))
         control_menu.addAction("Open Audition Windows", self.open_audition_windows)
+        control_menu.addAction("Light Dashboard\u2026", self.show_light_dashboard)
         control_menu.addSeparator()
         osc_menu = control_menu.addMenu("OSC")
         osc_menu.addAction("Listen for OSC", self.start_osc_listen)
         osc_menu.addAction("Stop Listening", self.stop_osc_listen)
         osc_menu.addSeparator()
+        osc_menu.addAction("OSC Dictionary...", self.show_osc_dictionary)
+        osc_menu.addAction("OSC Access...", lambda: self.open_settings("Network"))
         osc_menu.addAction("Controls...", lambda: self.open_settings("Controls"))
         timecode = control_menu.addMenu("Timecode")
         timecode.addAction("Listen for Timecode...", self.start_timecode_listen)
@@ -2992,12 +3024,20 @@ class MainWindow(QMainWindow):
         self._focus_inspector("Basics", self.insp_duration)
 
     def cycle_target_type(self) -> None:
-        """Put the cursor in the target field, which is what there is to cycle so far.
-
-        QLab cycles a Fade or Reset cue between a cue, a cue list and an audio output.
-        Those targets do not exist here yet, so this does the useful half of it.
-        """
-        self.edit_cue_target()
+        """Step a Fade or Control cue through what it can be pointed at."""
+        cue = self._selected_cue()
+        if cue is None or not self._editing or cue.kind not in ("fade", "control"):
+            return
+        order = [value for _, value in TARGET_TYPES]
+        current = cue.target_type if cue.target_type in order else order[0]
+        self._remember("Target Type")
+        cue.target_type = order[(order.index(current) + 1) % len(order)]
+        self._refresh_table()
+        self._refresh_inspector()
+        self.statusBar().showMessage(
+            f"{cue.number} now targets: "
+            f"{dict((v, k) for k, v in TARGET_TYPES)[cue.target_type].lower()}"
+            f" \u2014 {TARGET_HINTS[cue.target_type]}", 5000)
 
     def panic_selected(self) -> None:
         """Fade the selected cue out, or cut it dead on a second press."""
@@ -3747,25 +3787,50 @@ class MainWindow(QMainWindow):
             self.go_row(next_child)
         self._advance(row)
 
-    def _send_dmx(self, cue: Cue, levels: dict[int, int]) -> None:
+    def _send_dmx(self, cue: Cue, levels: dict[int, int], auditioned: bool = False) -> None:
+        """Put levels on a universe, or into the dashboard's Audition tab instead.
+
+        An audition sends nothing at all. That is the point: a light cue can be checked
+        mid-show without a single channel moving on the rig.
+        """
+        self._light.record(cue.protocol, cue.target, cue.universe, levels, auditioned)
+        self._refresh_light_window()
+        if auditioned:
+            return
         if cue.protocol == "sacn":
             sacn.send(cue.universe, levels, host=cue.target)
         else:
             artnet.send(cue.target, cue.universe, levels)
 
-    def _run_light(self, cue: Cue) -> None:
+    def _refresh_light_window(self) -> None:
+        if self._light_window is not None and self._light_window.isVisible():
+            self._light_window.refresh()
+
+    def show_light_dashboard(self) -> None:
+        """What is on every DMX channel, live and auditioned."""
+        if self._light_window is None:
+            self._light_window = light_dashboard.LightDashboard(self._light, self)
+        self._light_window.refresh()
+        self._light_window.show()
+        self._light_window.raise_()
+
+    def _run_light(self, cue: Cue, auditioned: bool = False) -> None:
         """Send a light cue's levels, ramping from the last levels sent to the same node and universe."""
         levels = artnet.parse_levels(cue.text)
         key = (cue.protocol, cue.target, cue.universe)
         start = self._dmx_last.get(key, {})
         if cue.seconds <= 0:
-            self._send_dmx(cue, levels)
+            self._send_dmx(cue, levels, auditioned)
         else:
             steps = max(1, round(cue.seconds * 1000 / DMX_STEP_MS))
             for step in range(1, steps + 1):
                 frame = artnet.ramp_levels(start, levels, step / steps)
-                self._after(step * DMX_STEP_MS, lambda f=frame: self._send_dmx(cue, f))
-        self._dmx_last[key] = dict(levels)
+                self._after(step * DMX_STEP_MS,
+                            lambda f=frame: self._send_dmx(cue, f, auditioned))
+        if not auditioned:
+            # An audition must not change what the rig thinks it is at, or the next real
+            # cue would ramp from somewhere the rig has never been.
+            self._dmx_last[key] = dict(levels)
 
     def _advance(self, row: int) -> None:
         cues = self.show_model.cues
@@ -4178,6 +4243,14 @@ class MainWindow(QMainWindow):
                 self.mixer.devamp(voice)
 
     def _fade_cue(self, cue: Cue) -> None:
+        """Fade whatever this cue is pointed at: one cue, a whole list, or an output."""
+        kind = cue.target_type if cue.target_type in [v for _, v in TARGET_TYPES] else "cue"
+        if kind == "list":
+            self._fade_list(cue)
+            return
+        if kind == "output":
+            self._fade_output(cue)
+            return
         number = cue.target.strip()
         target = next((c for c in self.show_model.cues if c.number == number), None)
         if target is not None and target.kind == "video":
@@ -4188,6 +4261,67 @@ class MainWindow(QMainWindow):
         for voice in self._cue_voices:
             if not voice.done and voice.tag.number == number:
                 voice.fade(cue.level, cue.seconds, self.mixer.rate)
+
+    def _cues_in_list(self, name: str) -> list:
+        """The cues in a named list, or the list on screen when no name is given."""
+        name = str(name or "").strip()
+        if not name:
+            return list(self.show_model.cues)
+        for entry in self.show_model.lists:
+            if entry.name.strip().lower() == name.lower():
+                return list(entry.cues)
+        return []
+
+    def _fade_list(self, cue: Cue) -> None:
+        """Fade everything playing from a cue list, which is how a scene is taken out."""
+        if self.mixer is None:
+            return
+        numbers = {c.number for c in self._cues_in_list(cue.target)}
+        if not numbers:
+            return
+        for voice in self._cue_voices:
+            if not voice.done and getattr(voice.tag, "number", None) in numbers:
+                voice.fade(cue.level, cue.seconds, self.mixer.rate)
+
+    def _fade_output(self, cue: Cue) -> None:
+        """Fade one output of the patch, so a zone can be taken down on its own."""
+        # The target is checked before anything else, so a mistyped output number is
+        # reported whether or not there is an audio device open to fade.
+        try:
+            output = int(str(cue.target).strip())
+        except (TypeError, ValueError):
+            self._cue_problem(
+                "Cannot fade output",
+                f"{cue.name}\n\n\u201c{cue.target}\u201d is not an output number.",
+                modal_when_editing=False)
+            return
+        if self.mixer is None:
+            return
+        patch = self._patches()[0]
+        if not 1 <= output <= patch.device_outputs():
+            return
+        self._fade_patch_output(patch, output, cue.level, cue.seconds)
+
+    def _fade_patch_output(self, patch, output: int, level: float, seconds: float) -> None:
+        """Walk one output's crosspoints to a level over time, applying as it goes.
+
+        Every cue output feeding this device output moves together, which is what taking
+        a zone out means: whatever is going there gets quieter, wherever it came from.
+        """
+        rows = max(1, patch.outputs())
+        column = output - 1
+        start = [patch.crosspoint(row, column) for row in range(rows)]
+        steps = max(1, round(seconds * 1000 / DMX_STEP_MS)) if seconds > 0 else 1
+
+        def apply(fraction: float) -> None:
+            for row in range(rows):
+                was = start[row]
+                patch.set_crosspoint(row, column, was + (level - was) * fraction)
+            self._apply_patch()
+
+        for step in range(1, steps + 1):
+            self._after(step * DMX_STEP_MS if seconds > 0 else 0,
+                        lambda f=step / steps: apply(f))
 
     def _ramp_video(self, number: str, level: float, seconds: float) -> None:
         """Move a playing video's audio level to the target over the given seconds."""
@@ -4421,7 +4555,10 @@ class MainWindow(QMainWindow):
             return
         if cue.kind == "light":
             try:
-                self._run_light(cue)
+                self._run_light(
+                    cue,
+                    auditioned=audition and self.show_model.audition.mode_for_cue("light")
+                    == audition_model.TAB)
             except Exception as exc:
                 self._cue_problem("Cannot send light cue", f"{cue.name}\n\n{exc}")
             self._finish(row)
@@ -4980,6 +5117,9 @@ class MainWindow(QMainWindow):
             "radio_routing": self.radio_routing,
             "midi_mapping": self.edit_midi_mapping,
             "open_audition_windows": self.open_audition_windows,
+            "osc_dictionary": self.show_osc_dictionary,
+            "osc_access": lambda: self.open_settings("Network"),
+            "start_osc": self.start_osc_listen,
             "capture_midi": self._capture_next_midi,
             "capture_osc": self._capture_next_osc,
         }
@@ -5018,14 +5158,85 @@ class MainWindow(QMainWindow):
         if command:
             self._run_control(command)
 
-    def _on_osc_message(self, address: str) -> None:
+    def _on_osc_message(self, address: str, args=None) -> None:
+        """Decide what an incoming OSC message means.
+
+        Capture comes first, then the show's own custom messages, then the dictionary.
+        The custom ones win so that a desk mapped on the Controls page keeps working even
+        if it happens to send something the dictionary also knows.
+        """
+        args = list(args or [])
         if self._capture_osc_to is not None:
             handler, self._capture_osc_to = self._capture_osc_to, None
             handler(address)
             return
+        if not self.show_model.osc_access.allows(address, args):
+            return
         command = controls_model.command_for_osc(self.show_model.controls, address)
         if command:
             self._run_control(command)
+            return
+        action = osc_dict.resolve(address, args)
+        if action is not None:
+            self._run_osc_action(action)
+
+    def _run_osc_action(self, action) -> None:
+        """Carry out a message from the OSC dictionary."""
+        if action.command == "pad":
+            self._on_pad_pressed(max(0, int(action.value or 1) - 1))
+            return
+        if not action.is_cue:
+            handler = getattr(self, action.command, None)
+            if callable(handler):
+                handler()
+            return
+        for row in self._rows_for(action.target):
+            self._cue_osc(row, action.command)
+
+    def _rows_for(self, identifier: str) -> list[int]:
+        """Which cues a message is aimed at: a number, the selection, the playhead, or all."""
+        cues = self.show_model.cues
+        if identifier == "selected":
+            rows = [index.row() for index in self.table.selectionModel().selectedRows()]
+            return sorted(rows)
+        if identifier == "playhead":
+            row = self._playhead_row()
+            return [row] if row >= 0 else []
+        if identifier == "*":
+            return list(range(len(cues)))
+        return [i for i, cue in enumerate(cues) if cue.number == identifier]
+
+    def _cue_osc(self, row: int, command: str) -> None:
+        """One cue, one command from the dictionary."""
+        cues = self.show_model.cues
+        if not 0 <= row < len(cues):
+            return
+        cue = cues[row]
+        if command in ("start", "go"):
+            self.go_row(row)
+        elif command == "preview":
+            self.table.selectRow(row)
+            self._preview()
+        elif command == "audition":
+            self.go_row(row, audition=True)
+        elif command == "load":
+            self.table.selectRow(row)
+            self.load_selected()
+        elif command in ("stop", "panic"):
+            self._stop_cue(cue)
+        elif command == "hardStop":
+            if self.mixer is not None:
+                self.mixer.kill(cue)
+            self._video.stop_all()
+        elif command in ("pause", "resume", "togglePause"):
+            self.table.selectRow(row)
+            self.pause_selected()
+        elif command in ("flag", "unflag"):
+            cue.flagged = command == "flag"
+            self._refresh_table()
+        elif command in ("arm", "disarm"):
+            cue.armed = command == "arm"
+            self._refresh_table()
 
     def _capture_next_midi(self, handler) -> None:
         self._capture_midi_to = handler
@@ -5052,20 +5263,30 @@ class MainWindow(QMainWindow):
         if callable(handler):
             handler()
 
+    def show_osc_dictionary(self) -> None:
+        from cuerunner.osc_window import OscDictionary
+
+        OscDictionary(self.show_model.osc_access.port, self).exec()
+
     def start_osc_listen(self, port: int | None = None) -> None:
         """Listen for OSC so a desk can drive the show.
 
-        The port is the phone remote's port plus one, so the two never fight over it.
+        Starting the listener is also what turns OSC access on: there is no sense in a
+        socket that answers nothing, and no sense in a setting that does nothing.
         """
         self.stop_osc_listen()
-        wanted = int(self.show_model.remote_port) + 1 if port is None else int(port)
+        wanted = int(self.show_model.osc_access.port) if port is None else int(port)
+        self.show_model.osc_access.listen = True
         try:
             self._osc_server = osc.OscServer(wanted, self._osc_in.put)
         except OSError as exc:
             QMessageBox.warning(self, "OSC", f"Could not listen on port {wanted}:\n{exc}")
             self._osc_server = None
             return
-        self.statusBar().showMessage(f"Listening for OSC on port {wanted}", 4000)
+        self.show_model.osc_access.port = wanted
+        self.statusBar().showMessage(
+            f"Listening for OSC on port {wanted}"
+            + (" (passcode set)" if self.show_model.osc_access.passcode else ""), 5000)
 
     def stop_osc_listen(self) -> None:
         if self._osc_server is not None:

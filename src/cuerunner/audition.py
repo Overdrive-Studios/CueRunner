@@ -18,12 +18,14 @@ UNCHANGED = "unchanged"   # behave exactly as a normal playback would
 SILENT = "none"           # produce nothing at all
 OUTPUTS = "outputs"       # audio only: play out of a different set of outputs
 WINDOW = "window"         # video, camera and text: show in a window, not on the stage
+TAB = "tab"               # light: show the levels in the dashboard, send no DMX
 
 MODE_LABELS = {
     UNCHANGED: "Leave output unchanged",
     SILENT: "No output",
     OUTPUTS: "Alternate outputs",
     WINDOW: "Audition window",
+    TAB: "Audition tab",
 }
 
 #: Each kind of output a cue can produce, what it is called, and what it can be set to.
@@ -34,7 +36,7 @@ OUTPUT_TYPES: list[tuple[str, str, tuple[str, ...]]] = [
     ("video", "Video", (UNCHANGED, SILENT, WINDOW)),
     ("camera", "Camera", (UNCHANGED, SILENT, WINDOW)),
     ("text", "Text", (UNCHANGED, SILENT, WINDOW)),
-    ("light", "Light", (UNCHANGED, SILENT)),
+    ("light", "Light", (UNCHANGED, SILENT, TAB)),
     ("midi", "MIDI", (UNCHANGED, SILENT)),
     ("network", "Network", (UNCHANGED, SILENT)),
     ("timecode", "Timecode", (UNCHANGED, SILENT)),
@@ -70,7 +72,7 @@ DEFAULT_MODES = {
     "video": WINDOW,
     "camera": WINDOW,
     "text": WINDOW,
-    "light": SILENT,
+    "light": TAB,
     "midi": SILENT,
     "network": SILENT,
     "timecode": SILENT,
