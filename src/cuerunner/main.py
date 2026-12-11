@@ -217,8 +217,11 @@ QPushButton#bigGo {
 }
 QPushButton#bigGo:hover { background: #26b85c; }
 QPushButton#bigGo:pressed { background: #18833f; }
-/* Amber while every GO is an audition, so nobody mistakes it for a live GO. */
-QPushButton#bigGo[mode="audition"] { background: #c8922f; color: #1a1205; }
+/* Amber while every GO is an audition, so nobody mistakes it for a live GO.
+   The word is four times as long as GO, so it gets a size that fits the button. */
+QPushButton#bigGo[mode="audition"] {
+    background: #c8922f; color: #1a1205; font-size: 19px; letter-spacing: 1px;
+}
 QPushButton#bigGo[mode="audition"]:hover { background: #d9a140; }
 QPushButton#bigGo[mode="audition"]:pressed { background: #a87722; }
 QPushButton#bigGo:disabled { background: #1b2a20; color: #4a5a50; }
