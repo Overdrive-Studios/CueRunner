@@ -372,6 +372,16 @@ def test_the_button_says_what_it_will_do(window, app):
     assert window.go_button.text() == "GO"
 
 
+def test_the_word_audition_fits_on_the_button(window, app):
+    """It said JDITIC: the word is four times as long as GO."""
+    from PySide6.QtGui import QFontMetrics
+
+    window.toggle_always_audition()
+    app.processEvents()
+    needed = QFontMetrics(window.go_button.font()).horizontalAdvance(window.go_button.text())
+    assert needed <= window.go_button.width() - 12, "AUDITION does not fit the GO button"
+
+
 def test_the_menu_item_follows_the_setting(window, app):
     window.show_model.audition.always = False
     window._refresh_go_button()
