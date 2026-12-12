@@ -372,14 +372,55 @@ def test_the_button_says_what_it_will_do(window, app):
     assert window.go_button.text() == "GO"
 
 
+def _fitted(button):
+    """How big the button's text actually is, as a font that can be measured.
+
+    Not button.font(): a widget styled by a stylesheet takes its font from there, so
+    that reports the size the button started with, not the size it is drawn at.
+    """
+    from PySide6.QtGui import QFont
+
+    font = QFont(button.font())
+    font.setPixelSize(int(button.property("fittedSize")))
+    return font
+
+
 def test_the_word_audition_fits_on_the_button(window, app):
     """It said JDITIC: the word is four times as long as GO."""
     from PySide6.QtGui import QFontMetrics
 
     window.toggle_always_audition()
     app.processEvents()
-    needed = QFontMetrics(window.go_button.font()).horizontalAdvance(window.go_button.text())
+    needed = QFontMetrics(_fitted(window.go_button)).horizontalAdvance(window.go_button.text())
     assert needed <= window.go_button.width() - 12, "AUDITION does not fit the GO button"
+
+
+def test_go_is_still_big(window, app):
+    """Shrinking AUDITION must not leave GO small: it is the button you hit in the dark."""
+    window._refresh_go_button()
+    app.processEvents()
+    assert window.go_button.text() == "GO"
+    assert window.go_button.property("fittedSize") >= 30
+
+
+def test_the_word_fits_whatever_the_machine_measures(window, app):
+    """Stand in for Windows, where the same letters take more room than they do here."""
+    from PySide6.QtGui import QFontMetrics
+
+    original = app.font()
+    wide = app.font()
+    wide.setPointSizeF(original.pointSizeF() * 1.6)
+    app.setFont(wide)
+    try:
+        for _ in range(2):
+            window.toggle_always_audition()
+            window._refresh_go_button()
+            app.processEvents()
+            needed = QFontMetrics(_fitted(window.go_button)).horizontalAdvance(
+                window.go_button.text())
+            assert needed <= window.go_button.width() - 12, window.go_button.text()
+    finally:
+        app.setFont(original)
 
 
 def test_the_menu_item_follows_the_setting(window, app):
@@ -436,3 +477,19 @@ def test_an_audition_carries_on_through_an_auto_continue(window, app, tmp_path):
     assert len(window._cue_voices) == 2, "the second cue did not follow"
     for voice in window._cue_voices:
         assert voice.matrix[:, 0:6].sum() == 0, "the house heard the rest of the sequence"
+
+
+def test_a_bad_tick_does_not_take_the_whole_application_down(window, app):
+    """The clock runs ten times a second for the whole show. It must never raise.
+
+    An exception inside a timer aborts the process, which is the worst possible way to
+    find out that one voice had something odd in it.
+    """
+    broken = mock.Mock()
+    broken.natural_end = False
+    broken.done = False
+    broken.preloaded = False
+    broken.clip.frames = mock.Mock()  # multiplying this raises
+    window._cue_voices.append(broken)
+    window._tick()   # must not raise
+    window._tick()   # and must not keep complaining

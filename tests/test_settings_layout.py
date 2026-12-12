@@ -15,6 +15,7 @@ os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
 QtWidgets = pytest.importorskip("PySide6.QtWidgets")
 from PySide6.QtCore import Qt  # noqa: E402
 from PySide6.QtGui import QFontMetrics  # noqa: E402
+from PySide6 import QtWidgets  # noqa: E402
 from PySide6.QtWidgets import QLabel  # noqa: E402
 
 from cuerunner.model import Show  # noqa: E402
@@ -146,3 +147,44 @@ def test_notes_never_collapse_to_nothing(app):
                     assert note.width() >= NOTE_FLOOR, note.text()[:40]
     finally:
         dialog.close()
+
+
+# --- a control must never push its note off the page ------------------
+# The Audition and Network pages shipped with checkbox labels wide enough to shove the
+# notes beside them past the right-hand edge. It did not show up on this machine: the
+# same words measure wider on Windows, and that is where the build failed. Measuring the
+# controls catches it here, whatever font the machine happens to use.
+def test_no_control_is_wide_enough_to_push_its_note_off(app):
+    from cuerunner.settings_ui import CONTROL_MAX
+
+    dialog = SettingsDialog(Show())
+    dialog.resize(980, 620)
+    dialog.show()
+    too_wide = []
+    try:
+        for index in range(dialog.stack.count()):
+            dialog.sidebar.setCurrentRow(index)
+            for _ in range(3):
+                app.processEvents()
+            for widget in dialog.stack.widget(index).findChildren(QtWidgets.QAbstractButton):
+                if not widget.text() or not widget.isVisible():
+                    continue
+                if widget.width() > CONTROL_MAX:
+                    too_wide.append(
+                        f"page {index}: {widget.text()[:40]!r} is {widget.width()}px, "
+                        f"over the {CONTROL_MAX}px a control may take")
+    finally:
+        dialog.close()
+    assert too_wide == []
+
+
+def test_the_notes_still_fit_when_everything_is_measured_wider(app):
+    """Stand in for Windows, where the same words take more room than they do here."""
+    original = app.font()
+    wide = app.font()
+    wide.setPointSizeF(original.pointSizeF() * 1.45)
+    app.setFont(wide)
+    try:
+        assert clipped(app, 980, 620) == []
+    finally:
+        app.setFont(original)

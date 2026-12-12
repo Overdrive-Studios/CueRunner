@@ -216,7 +216,7 @@ class MidiTab(QWidget):
         holder.setLayout(msc)
         layout.addWidget(holder)
 
-        self.use_voice = QCheckBox('Use "Musical" MIDI Voice Messages')
+        self.use_voice = QCheckBox('Use "Musical" voice messages')
         self.use_voice.setChecked(controls.use_voice)
         self.use_voice.toggled.connect(self._voice_toggled)
         layout.addWidget(self.use_voice)
