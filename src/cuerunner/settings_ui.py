@@ -48,7 +48,11 @@ NOTE_FLOOR = 140  # and never narrower than this
 # beside it off the right-hand edge of the window - invisible on a Mac, plain on Windows,
 # where the same words measure wider. The row label says what the setting is, so the
 # control does not have to.
-CONTROL_MAX = 240
+#
+# A checkbox will not go narrower than its own text, so this is a limit on how long that
+# text may be rather than something the layout can enforce. It is set with room for the
+# same words to measure wider elsewhere: the label that caused the trouble wanted 279.
+CONTROL_MAX = 260
 
 # Shortcut rows: (row label, button text, key the main window passes in).
 DEVICE_ACTIONS = [
