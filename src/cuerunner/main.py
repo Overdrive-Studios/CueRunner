@@ -225,17 +225,18 @@ def _format_duration(ms: int) -> str:
 
 
 MAIN_QSS = theme.BASE_QSS + """/* ---- the transport ---- */
+/* No font-size here on purpose: a size in a stylesheet beats setFont, and this button
+   has to size its own text to fit whichever word it is showing. */
 QPushButton#bigGo {
     background: #1f9d4f; color: #ffffff; border: none; border-radius: 10px;
-    font-size: 38px; font-weight: 700; letter-spacing: 2px;
+    font-weight: 700; letter-spacing: 2px;
 }
 QPushButton#bigGo:hover { background: #26b85c; }
 QPushButton#bigGo:pressed { background: #18833f; }
 /* Amber while every GO is an audition, so nobody mistakes it for a live GO.
-   The word is four times as long as GO, so it gets a size that fits the button. */
-QPushButton#bigGo[mode="audition"] {
-    background: #c8922f; color: #1a1205; font-size: 19px; letter-spacing: 1px;
-}
+   The text size is set in code, because the word has to fit whatever face the
+   machine uses and Windows measures these letters wider than a Mac does. */
+QPushButton#bigGo[mode="audition"] { background: #c8922f; color: #1a1205; }
 QPushButton#bigGo[mode="audition"]:hover { background: #d9a140; }
 QPushButton#bigGo[mode="audition"]:pressed { background: #a87722; }
 QPushButton#bigGo:disabled { background: #1b2a20; color: #4a5a50; }
@@ -1099,6 +1100,7 @@ class MainWindow(QMainWindow):
         QApplication.instance().installEventFilter(self)  # clicks elsewhere clear the highlight
 
         self._build_playback_keys()
+        self._refresh_go_button()
 
         self.clock_timer = QTimer(self)
         self.clock_timer.setInterval(100)
@@ -2963,8 +2965,34 @@ class MainWindow(QMainWindow):
         self.go_button.setProperty("mode", "audition" if auditioning else "")
         self.go_button.style().unpolish(self.go_button)
         self.go_button.style().polish(self.go_button)
+        self._fit_button_text(self.go_button)
         if hasattr(self, "always_audition_action"):
             self.always_audition_action.setChecked(auditioning)
+
+    @staticmethod
+    def _fit_button_text(button, biggest: int = 38, margin: int = 18) -> None:
+        """Size a button's text so the word on it fits, however wide the letters measure.
+
+        AUDITION came out as JDITIC on Windows, where the same letters take more room than
+        they do on a Mac. A size written into the stylesheet cannot know that, and would
+        beat anything set here anyway, so #bigGo carries no font-size and this does it.
+        """
+        font = QFont(button.font())
+        # The width it was given, not the width it happens to have: a button that has not
+        # been laid out yet reports whatever it started as, and the text was being sized
+        # to fit a button a third of its real size. Not sizeHint either - that grows with
+        # the text, so it would always say the text fits.
+        given = max(button.width(), button.minimumWidth())
+        room = max(1, given - margin)
+        size = int(biggest)
+        font.setPixelSize(size)
+        while size > 10 and QFontMetrics(font).horizontalAdvance(button.text()) > room:
+            size -= 1
+            font.setPixelSize(size)
+        # Through the stylesheet, not setFont: a widget styled by a stylesheet takes its
+        # font from there, and anything set with setFont is thrown away at the next polish.
+        button.setStyleSheet(f"font-size: {size}px;")
+        button.setProperty("fittedSize", size)  # so it can be checked without rendering
 
     def open_audition_windows(self) -> None:
         count = self._video.open_audition_windows(self.show_model.video_routes)
@@ -4817,6 +4845,20 @@ class MainWindow(QMainWindow):
     # --- Clock, follow cues and the playing row -----------------------
 
     def _tick(self) -> None:
+        """Ten times a second, for the whole show. Nothing in here may raise.
+
+        An exception inside a timer takes the whole application down, not just the tick,
+        which is the worst possible way to find out a cue had an odd length in it. A tick
+        that goes wrong is reported once and the next one carries on.
+        """
+        try:
+            self._tick_once()
+        except Exception as exc:  # noqa: BLE001 - a show must not stop for this
+            if not getattr(self, "_tick_complained", False):
+                self._tick_complained = True
+                print(f"Clock tick failed: {exc!r}", file=sys.stderr)
+
+    def _tick_once(self) -> None:
         self.wall_label.setText(datetime.now().strftime("%H:%M:%S"))
         cues = self.show_model.cues
 

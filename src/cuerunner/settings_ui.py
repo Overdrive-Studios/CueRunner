@@ -44,6 +44,11 @@ REMOTE_PORT_RANGE = (1024, 65535)
 LABEL_WIDTH = 230
 NOTE_MIN_WIDTH = 220  # what a note asks for; it wraps smaller rather than being cut off
 NOTE_FLOOR = 140  # and never narrower than this
+# A control never gets wider than this. A long label on a checkbox used to push the note
+# beside it off the right-hand edge of the window - invisible on a Mac, plain on Windows,
+# where the same words measure wider. The row label says what the setting is, so the
+# control does not have to.
+CONTROL_MAX = 240
 
 # Shortcut rows: (row label, button text, key the main window passes in).
 DEVICE_ACTIONS = [
@@ -168,6 +173,8 @@ def _row(label: str, control: QWidget, note: str = "") -> QWidget:
     name.setFixedWidth(LABEL_WIDTH)
     name.setWordWrap(True)
     layout.addWidget(name, 0, Qt.AlignmentFlag.AlignTop)
+    if control.maximumWidth() > CONTROL_MAX and control.sizeHint().width() > CONTROL_MAX:
+        control.setMaximumWidth(CONTROL_MAX)
     layout.addWidget(control, 0, Qt.AlignmentFlag.AlignTop)
     if note:
         text = QLabel(note)
@@ -613,7 +620,7 @@ class SettingsDialog(QDialog):
         midi = _page("MIDI", _button_column(actions, MIDI_ACTIONS))
 
         # Audition: what each kind of output does while a cue is auditioned.
-        self.always_audition = QCheckBox("Turn every GO into an Audition GO")
+        self.always_audition = QCheckBox("Audition every GO")
         self.always_audition.setChecked(bool(show.audition.always))
         self.audition_rows = _AuditionRows(show.audition, actions.get("open_audition_windows"))
         audition_page = _page("Audition", [
@@ -624,7 +631,7 @@ class SettingsDialog(QDialog):
         ])
 
         # Network: who may drive the show over OSC.
-        self.osc_listen = QCheckBox("Answer OSC messages from the network")
+        self.osc_listen = QCheckBox("Listen on the network")
         self.osc_listen.setChecked(bool(show.osc_access.listen))
         self.osc_port = QSpinBox()
         self.osc_port.setRange(1, 65535)
