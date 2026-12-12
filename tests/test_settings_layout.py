@@ -151,31 +151,67 @@ def test_notes_never_collapse_to_nothing(app):
 
 # --- a control must never push its note off the page ------------------
 # The Audition and Network pages shipped with checkbox labels wide enough to shove the
-# notes beside them past the right-hand edge. It did not show up on this machine: the
-# same words measure wider on Windows, and that is where the build failed. Measuring the
-# controls catches it here, whatever font the machine happens to use.
-def test_no_control_is_wide_enough_to_push_its_note_off(app):
-    from cuerunner.settings_ui import CONTROL_MAX
+# notes beside them past the right-hand edge. It did not show up here: the same words
+# measure far wider on the Windows build machine - 137px here was 246px there - so a
+# pixel limit that passes on one machine says nothing about the other, and twice it let
+# a release through to fail the build instead.
+#
+# So these measure the two things that are actually true everywhere: a checkbox label
+# has to be short, because a checkbox will not shrink below its own text whatever the
+# layout asks of it; and whatever the fonts do, nothing may be pushed off the page.
+MAX_LABEL = 24  # characters, roughly three or four words
 
+
+def _checkboxes(dialog, app):
+    """Every checkbox on every page, with its page number."""
+    found = []
+    for index in range(dialog.stack.count()):
+        dialog.sidebar.setCurrentRow(index)
+        for _ in range(3):
+            app.processEvents()
+        for widget in dialog.stack.widget(index).findChildren(QtWidgets.QCheckBox):
+            if widget.text() and widget.isVisible():
+                found.append((index, widget))
+    return found
+
+
+def test_no_checkbox_label_is_long_enough_to_crowd_its_note(app):
+    """The row label says what the setting is, so the checkbox does not have to."""
     dialog = SettingsDialog(Show())
     dialog.resize(980, 620)
     dialog.show()
-    too_wide = []
+    try:
+        too_long = [f"page {page}: {box.text()!r} is {len(box.text())} characters"
+                    for page, box in _checkboxes(dialog, app)
+                    if len(box.text()) > MAX_LABEL]
+    finally:
+        dialog.close()
+    assert too_long == []
+
+
+def test_nothing_on_a_settings_page_runs_off_the_right_hand_edge(app):
+    """The real rule, in the units that matter: it has to fit on the page."""
+    dialog = SettingsDialog(Show())
+    dialog.resize(980, 620)
+    dialog.show()
+    past_the_edge = []
     try:
         for index in range(dialog.stack.count()):
             dialog.sidebar.setCurrentRow(index)
             for _ in range(3):
                 app.processEvents()
-            for widget in dialog.stack.widget(index).findChildren(QtWidgets.QAbstractButton):
+            page = dialog.stack.widget(index)
+            for widget in page.findChildren(QtWidgets.QAbstractButton):
                 if not widget.text() or not widget.isVisible():
                     continue
-                if widget.width() > CONTROL_MAX:
-                    too_wide.append(
-                        f"page {index}: {widget.text()[:40]!r} is {widget.width()}px, "
-                        f"over the {CONTROL_MAX}px a control may take")
+                right = widget.mapTo(page, widget.rect().topRight()).x()
+                if right > page.width():
+                    past_the_edge.append(
+                        f"page {index}: {widget.text()[:40]!r} ends {right - page.width()}px "
+                        f"past the edge of a {page.width()}px page")
     finally:
         dialog.close()
-    assert too_wide == []
+    assert past_the_edge == []
 
 
 def test_the_notes_still_fit_when_everything_is_measured_wider(app):
